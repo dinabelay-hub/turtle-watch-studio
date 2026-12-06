@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-tw-pine: #1E3E29;
+  --color-tw-pine-deep: #152E1E;
+  --color-tw-pine-hover: #295238;
+  --color-tw-shell: #3F7D35;
+  --color-tw-shell-light: #5A9E47;
+  --color-tw-shell-deep: #295723;
+  --color-tw-led: #2EB872;
+  --color-tw-led-glow: #34D399;
+  --color-tw-canvas: #F6F8F6;
+  --color-tw-border: #DCE5DE;
+  --color-tw-ink: #14241B;
+  --color-tw-night: #0A120E;
+  --color-tw-night-card: #101D16;
+  --color-tw-night-border: #21382B;
+}
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    color: #14241B;
+    background-color: #F6F8F6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .dark body {
+    color: #ECF3EE;
+    background-color: #0A120E;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  code, kbd, samp, pre, .font-mono {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Ensure any internal WebGazer canvases never capture or block clicks */
+#webgazerVideoFeed,
+#webgazerVideoCanvas,
+#webgazerFaceOverlay,
+#webgazerFaceFeedbackBox,
+#webgazerGazeDot {
+  position: fixed !important;
+  bottom: 0 !important;
+  right: 0 !important;
+  opacity: 0.01 !important;
+  pointer-events: none !important;
+  z-index: -999 !important;
+}
+
+@keyframes twFloat {
+  0%, 100% {
+    transform: translateY(0px) rotate(-0.6deg);
+  }
+  50% {
+    transform: translateY(-9px) rotate(0.6deg);
+  }
+}
+
+@keyframes twShadowPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.24;
+  }
+  50% {
+    transform: scale(0.88);
+    opacity: 0.14;
+  }
+}
+
+.tw-float {
+  animation: twFloat 4.2s ease-in-out infinite;
+}
+
+.tw-shadow-pulse {
+  animation: twShadowPulse 4.2s ease-in-out infinite;
+}
+
+.tw-perspective {
+  perspective: 1400px;
+}
+
+.tw-preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.tw-backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.tw-rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
