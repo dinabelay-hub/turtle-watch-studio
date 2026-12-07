@@ -23,6 +23,18 @@ npm run dev
 
 Open `http://localhost:3000`.
 
+## Hardware Simulation
+
+The standard `npm run dev` command starts the existing Studio server without a virtual device. To run the independent synthetic wearable emulator alongside the server, use:
+
+```bash
+npm run dev:hardware
+```
+
+The hardware panel supports optional browser BLE GATT discovery and connection, but physical sensor values are not read; measurements and saved hardware recordings are synthetic. Synthetic hardware measurements are supplemental engineering data and are not used by the ML models. Physical integration requires compatible firmware, a defined GATT service/characteristic, packet decoding, and validation.
+
+Run the emulator checks with `npm run test:hardware` and `npm run test:assessment`.
+
 ## Production Build & Start
 
 ```bash

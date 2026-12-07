@@ -28,6 +28,8 @@ interface AttentionSlacklineTaskProps {
   isSimulated: boolean;
   onToggleSimulated: (sim: boolean) => void;
   onSimulateMouseMove?: (x: number, y: number) => void;
+  onRecordingStart?: () => void;
+  hardwareStatus?: string;
   onFinishSession: (data: {
     gazePoints: GazePoint[];
     interruptions: InterruptionEvent[];
@@ -161,6 +163,8 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
   isSimulated,
   onToggleSimulated,
   onSimulateMouseMove,
+  onRecordingStart,
+  hardwareStatus,
   onFinishSession,
   onAbort,
   batteryStage,
@@ -572,6 +576,7 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
     });
     setTrialIndex(0);
     setPhase('RUNNING');
+    onRecordingStart?.();
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -609,6 +614,7 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
               ? `Stage ${batteryStage.current}/${batteryStage.total} · Attention Slackline`
               : 'Attention Slackline'}
           </span>
+          {phase === 'RUNNING' && hardwareStatus && <span className="text-emerald-300 hidden lg:inline text-[10px] whitespace-nowrap">{hardwareStatus}</span>}
           <span className="text-slate-600 hidden sm:inline">/</span>
           <span className="text-slate-400 hidden sm:inline tabular-nums">{participantId}</span>
           <span className="text-slate-600">|</span>

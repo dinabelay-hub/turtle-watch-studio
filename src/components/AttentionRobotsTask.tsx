@@ -29,6 +29,8 @@ interface AttentionRobotsTaskProps {
   isSimulated: boolean;
   onToggleSimulated: (sim: boolean) => void;
   onSimulateMouseMove?: (x: number, y: number) => void;
+  onRecordingStart?: () => void;
+  hardwareStatus?: string;
   onFinishSession: (data: {
     gazePoints: GazePoint[];
     interruptions: InterruptionEvent[];
@@ -216,6 +218,8 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
   isSimulated,
   onToggleSimulated,
   onSimulateMouseMove,
+  onRecordingStart,
+  hardwareStatus,
   onFinishSession,
   onAbort,
   batteryStage,
@@ -614,6 +618,7 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
       longestGap: 0,
       sqi: calculateSQI(1, 0, 0, []),
     });
+    onRecordingStart?.();
     setPhase('RUNNING');
     if (!isMuted) playBeep(740, 120, 0.08);
   };
@@ -672,6 +677,7 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
               ? `Stage ${batteryStage.current}/${batteryStage.total} · Attention Robots`
               : 'Attention Robots'}
           </span>
+          {phase === 'RUNNING' && hardwareStatus && <span className="text-emerald-300 hidden lg:inline text-[10px] whitespace-nowrap">{hardwareStatus}</span>}
           <span className="text-slate-600 hidden sm:inline">/</span>
           <span className="text-slate-400 hidden sm:inline tabular-nums">{participantId}</span>
           <span className="text-slate-600">|</span>

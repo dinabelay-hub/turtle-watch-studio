@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "dev:hardware": "node emulator/launch.mjs",
+    "test:hardware": "node emulator/tests/verify.mjs",
+    "test:assessment": "node emulator/tests/assessment.mjs",
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",

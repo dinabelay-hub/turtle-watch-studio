@@ -1,3 +1,4 @@
+import { WearableResults } from './WearableResults';
 import React, { useState } from 'react';
 import { AssessmentSession } from '../types';
 import {
@@ -21,7 +22,7 @@ interface SessionDetailDrawerProps {
 }
 
 export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ session, onClose }) => {
-  const [activeTab, setActiveTab] = useState<'replay' | 'features' | 'shap' | 'interruptions'>('replay');
+  const [activeTab, setActiveTab] = useState<'replay' | 'features' | 'shap' | 'interruptions' | 'wearable'>('replay');
   const [replayTime, setReplayTime] = useState<number>(10);
   const [showReplayHeatmap, setShowReplayHeatmap] = useState<boolean>(true);
   const [showReplayScanpath, setShowReplayScanpath] = useState<boolean>(true);
@@ -169,6 +170,7 @@ export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ sessio
             { id: 'features', label: 'Extracted Features' },
             { id: 'shap', label: 'SHAP Explainability' },
             { id: 'interruptions', label: `Interruptions (${interruptions.length})` },
+            { id:'wearable',label:'Wearable' },
           ].map(tab => (
             <button
               key={tab.id}
@@ -432,6 +434,7 @@ export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ sessio
           )}
 
           {/* TAB 4: Tracking Interruptions Log */}
+          {activeTab === 'wearable' && <WearableResults sessionId={session.id} />}
           {activeTab === 'interruptions' && (
             <div className="space-y-3">
               <div className="text-xs text-slate-500">

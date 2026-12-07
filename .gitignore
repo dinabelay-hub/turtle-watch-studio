@@ -7,4 +7,8 @@ server.js
 *.log
 .env*
 !.env.example
+data/wearable-recordings/
+emulator/tests/verification.json
+emulator/tests/assessment-verification.json
+emulator/tests/fault-run.csv
 

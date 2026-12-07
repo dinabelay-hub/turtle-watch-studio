@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { registerMeasurementEmulator } from './emulator/receiver.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,7 +23,7 @@ app.use((req: Request, res: Response, next) => {
 });
 
 // Simple robust file-based storage for research sessions
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.TURTLE_DATA_DIR ? path.resolve(process.env.TURTLE_DATA_DIR) : path.resolve(__dirname, 'data');
 const SESSIONS_FILE = path.resolve(DATA_DIR, 'sessions.json');
 
 if (!fs.existsSync(DATA_DIR)) {
@@ -160,6 +161,10 @@ function saveStoredSessions(sessions: any[]) {
   fs.writeFileSync(SESSIONS_FILE, JSON.stringify(sessions, null, 2));
 }
 
+const measurementAdapter = registerMeasurementEmulator(app, path.resolve(__dirname, 'public'), {
+  dataDir: DATA_DIR,
+  getSessions: getStoredSessions,
+});
 // REST APIs
 app.get('/api/health', (req: Request, res: Response) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
@@ -207,6 +212,7 @@ app.delete('/api/sessions/:id', (req: Request, res: Response) => {
   const sessions = getStoredSessions();
   const filtered = sessions.filter((s: any) => s.id !== req.params.id);
   saveStoredSessions(filtered);
+  measurementAdapter.deleteRecord(req.params.id);
   res.json({ success: true, message: 'Session deleted' });
 });
 

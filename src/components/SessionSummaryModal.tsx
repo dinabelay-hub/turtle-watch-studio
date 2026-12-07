@@ -1,3 +1,5 @@
+import { WearableResults } from './WearableResults';
+import { WearableSummary } from '../services/wearable';
 import React from 'react';
 import { AssessmentSession } from '../types';
 import {
@@ -18,6 +20,7 @@ interface SessionSummaryModalProps {
   userRole: 'participant' | 'researcher' | 'admin';
   hideParticipantScores?: boolean;
   isGuestSession?: boolean;
+  wearableSummary?: WearableSummary | null;
   onSwitchToResearcher: () => void;
 }
 
@@ -28,6 +31,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
   userRole,
   hideParticipantScores = true,
   isGuestSession = false,
+  wearableSummary,
   onSwitchToResearcher,
 }) => {
   const { sqi, modelInference, behavioralMetrics } = session;
@@ -61,7 +65,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             </p>
           </div>
 
-          <div className="p-7 space-y-5">
+          <div className="p-7 space-y-5 max-h-[70vh] overflow-y-auto">
             <div className="p-4 rounded-2xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] grid grid-cols-2 gap-4 text-left">
               <div>
                 <div className="text-xs text-[#53685B] dark:text-slate-400">Participant Mode</div>
@@ -82,6 +86,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                 ? 'Because you participated in Guest Mode, no personal or session data was stored in the Registry. Per NFR-04 privacy rules, clinical scores remain hidden.'
                 : 'Your anonymous session has been saved securely under your Patient ID so your Clinician can track progress across visits. Per NFR-04 privacy rules, clinical scores are restricted to Clinician / Researcher view.'}
             </p>
+            <WearableResults summary={wearableSummary} sessionId={session.id} guest={isGuestSession} />
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
@@ -440,6 +445,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
               </div>
             </div>
           )}
+          <WearableResults summary={wearableSummary} sessionId={session.id} guest={isGuestSession} />
 
           {/* Methodological & Research-Only Disclaimer */}
           <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex items-start gap-3">
