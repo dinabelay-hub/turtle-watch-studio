@@ -32,8 +32,8 @@ try{
  await test('Preview remains temporary',async()=>{
   await cmd('start');await delay(400);await cmd('stop');assert((await m('status')).stats.imuSamples>0);await cmd('clear');assert.equal((await m('status')).stats.imuSamples,0);assert.deepEqual((await m('records')).records,initial);return 'no saved entry';
  });
- await test('Tracked assessment runs through successive stages without restart',async()=>{
-  const id='TEST-'+randomUUID();ids.push(id);
+ await test('Intake-format tracked ID commits wearable data; mismatched completion ID is rejected',async()=>{
+  const id='SES-'+randomUUID();ids.push(id);
   const {captureId}=await m('assessment/start',{guest:false,sessionId:id});
   await delay(350);let a=await m('assessment/heartbeat',{captureId});
   await delay(500);let b=await m('assessment/heartbeat',{captureId});assert(b.stats.receivedPackets>a.stats.receivedPackets);
@@ -41,7 +41,7 @@ try{
   await m('assessment/commit',{captureId,sessionId:id},409);
   // Use test-only dummy record, not an actual participant.
   await req('/api/sessions',{id,participantId:'TEST-SYNTHETIC',status:'COMPLETED',durationSeconds:1,createdAt:new Date().toISOString()},201);
-  await m('assessment/commit',{captureId,sessionId:initial[0]?.sessionId||'other'},409);
+  await m('assessment/commit',{captureId,sessionId:`SES-${Date.now().toString(36).toUpperCase()}`},409);
   const saved=await m('assessment/commit',{captureId,sessionId:id});assert(saved.summary.saved);
   const hist=(await m('records')).records;assert(hist.find(r=>r.sessionId===id).summary.saved);assert(hist.filter(r=>r.sessionId!==id).every(r=>r.summary===null||initial.find(i=>i.sessionId===r.sessionId)?.summary));
   const csv=await m('records/'+id+'/export.csv');assert(csv.includes('synthetic'));assert.equal(csv.trim().split(/\r?\n/).length-1,saved.summary.imuSamples+saved.summary.ppgSamples);

@@ -408,6 +408,8 @@ export default function App() {
       await handleFinishStimulusSession(slacklineData);
       return;
     }
+    if (finishingRef.current) return;
+    finishingRef.current = true;
 
     transitionSessionState('FINALIZING');
     const merged = mergeBalladeerBatterySession(robotsData, slacklineData);
@@ -420,7 +422,7 @@ export default function App() {
 
     transitionSessionState('COMPLETED');
     const newSession: AssessmentSession = {
-      id: `SES-${Date.now().toString(36).toUpperCase()}`,
+      id: assessmentIdRef.current,
       participantId: participantInfo.participantId,
       participantAge: participantInfo.participantAge,
       participantGender: participantInfo.participantGender,
@@ -496,7 +498,7 @@ export default function App() {
 
     transitionSessionState('COMPLETED');
     const newSession: AssessmentSession = {
-      id: `SES-${Date.now().toString(36).toUpperCase()}`,
+      id: assessmentIdRef.current,
       participantId: participantInfo.participantId,
       participantAge: participantInfo.participantAge,
       participantGender: participantInfo.participantGender,
@@ -577,7 +579,7 @@ export default function App() {
   const handleSelectTab = (tab: AppTab) => {
     if (userRole === 'participant' && tab !== 'participant') return;
     if (userRole !== 'admin' && tab === 'admin') return;
-    if (tab !== 'participant' && assessmentStep !== 'SETUP') handleAbortSession();
+    if (tab !== 'participant' && assessmentStep !== 'SETUP' && wearableEnabled.current) handleAbortSession();
     setActiveTab(tab);
   };
 
