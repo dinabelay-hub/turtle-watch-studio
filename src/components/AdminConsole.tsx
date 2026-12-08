@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AssessmentSession, AuditLogEntry, UserRole } from '../types';
-import { api } from '../services/api';
+import { api, AuthenticatedUser } from '../services/api';
 import {
   ShieldCheck,
   Lock,
-  Unlock,
   Trash2,
   Download,
   Users,
@@ -12,49 +11,112 @@ import {
   XCircle,
   Server,
   Eye,
-  RotateCcw,
   FileText,
+  UserPlus,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 
 interface AdminConsoleProps {
   activeUserName: string;
+  currentUserId?: string;
   sessions: AssessmentSession[];
   auditLogs: AuditLogEntry[];
-  requirePasscode: boolean;
-  onToggleRequirePasscode: (enabled: boolean) => void;
-  hideParticipantScores: boolean;
-  onToggleHideParticipantScores: (enabled: boolean) => void;
+  researchCollectionEnabled: boolean;
   onRefreshSessions: () => void;
+  onRefreshAuditLogs: () => void;
   onSelectSession: (session: AssessmentSession) => void;
-  onClearAuditLogs: () => void;
   onLogAction: (action: string, detail: string) => void;
   onSwitchRole: (role: UserRole) => void;
 }
 
 export const AdminConsole: React.FC<AdminConsoleProps> = ({
-  activeUserName,
+  currentUserId,
   sessions,
   auditLogs,
-  requirePasscode,
-  onToggleRequirePasscode,
-  hideParticipantScores,
-  onToggleHideParticipantScores,
+  researchCollectionEnabled,
   onRefreshSessions,
+  onRefreshAuditLogs,
   onSelectSession,
-  onClearAuditLogs,
   onLogAction,
   onSwitchRole,
 }) => {
   const [auditFilter, setAuditFilter] = useState<'all' | UserRole>('all');
+  const [users, setUsers] = useState<AuthenticatedUser[]>([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(false);
+  const [newEmail, setNewEmail] = useState<string>('');
+  const [newDisplayName, setNewDisplayName] = useState<string>('');
+  const [newRole, setNewRole] = useState<UserRole>('researcher');
+  const [newPassword, setNewPassword] = useState<string>('');
+  const [userFormError, setUserFormError] = useState<string>('');
+  const [userFormSuccess, setUserFormSuccess] = useState<string>('');
+  const [isCreatingUser, setIsCreatingUser] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string>('');
+
+  const loadUsers = async () => {
+    setIsLoadingUsers(true);
+    try {
+      const list = await api.listUsers();
+      setUsers(list);
+    } catch {
+      // Handled gracefully
+    } finally {
+      setIsLoadingUsers(false);
+    }
+  };
+
+  useEffect(() => {
+    loadUsers();
+  }, []);
 
   const filteredLogs =
     auditFilter === 'all' ? auditLogs : auditLogs.filter(entry => entry.role === auditFilter);
 
   const handleDeleteSession = async (id: string) => {
-    if (window.confirm(`Permanently delete session record ${id}? This action is logged.`)) {
-      await api.deleteSession(id);
-      onLogAction('SESSION_DELETED', `Administrator deleted record ${id}`);
-      onRefreshSessions();
+    setDeleteError('');
+    if (window.confirm(`Permanently delete session record ${id} from PostgreSQL? This action is audited.`)) {
+      try {
+        await api.deleteSession(id);
+        onRefreshSessions();
+        onRefreshAuditLogs();
+      } catch (err: any) {
+        setDeleteError(err?.message || 'Failed to delete session record.');
+      }
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUserFormError('');
+    setUserFormSuccess('');
+    setIsCreatingUser(true);
+    try {
+      const created = await api.createUser({
+        email: newEmail.trim(),
+        displayName: newDisplayName.trim(),
+        role: newRole,
+        password: newPassword,
+      });
+      setNewEmail('');
+      setNewDisplayName('');
+      setNewPassword('');
+      setUserFormSuccess(`Created ${created.role} account for ${created.email}.`);
+      await loadUsers();
+      onRefreshAuditLogs();
+    } catch (err: any) {
+      setUserFormError(err?.message || 'Unable to create user account.');
+    } finally {
+      setIsCreatingUser(false);
+    }
+  };
+
+  const handleToggleUserStatus = async (user: AuthenticatedUser) => {
+    try {
+      await api.setUserActive(user.id, !user.isActive);
+      await loadUsers();
+      onRefreshAuditLogs();
+    } catch (err: any) {
+      setUserFormError(err?.message || 'Unable to update account status.');
     }
   };
 
@@ -63,8 +125,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       exportedAt: new Date().toISOString(),
       platform: 'Turtle-Watch Studio (University of Dubai, ENPR 401)',
       policies: {
-        requirePasscode,
-        hideParticipantScores,
+        hideParticipantScores: true,
+        serverSideAuthEnforced: true,
       },
       sessionCount: sessions.length,
       auditTrail: auditLogs,
@@ -78,7 +140,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    onLogAction('AUDIT_EXPORTED', `Exported ${auditLogs.length} audit entries as JSON`);
+    onLogAction('AUDIT_EXPORTED', `Exported ${auditLogs.length} PostgreSQL audit entries as JSON`);
   };
 
   const permissionMatrix: Array<{
@@ -89,42 +151,42 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     admin: boolean;
   }> = [
     {
-      capability: '9-Point Calibration & Attention Games',
+      capability: '9-Point Calibration & Ephemeral Guest Assessment (Zero Persistence)',
       ref: 'FR-03',
       participant: true,
       researcher: true,
       admin: true,
     },
     {
-      capability: 'View Cohort Registry, Heatmaps & CSV Export',
+      capability: 'View Consented Cohort Registry, Heatmaps & CSV Export',
       ref: 'FR-05 / FR-06',
       participant: false,
       researcher: true,
       admin: true,
     },
     {
-      capability: 'Upload Recorded CSV/JSON & What-If ML Lab',
+      capability: 'Raw-Sample Degradation Lab & Fitted Colab ML Inference',
       ref: 'FR-04',
       participant: false,
       researcher: true,
       admin: true,
     },
     {
-      capability: 'View Clinical ADHD Probability & SHAP Scores',
+      capability: 'View Clinical ADHD Probability & TreeExplainer SHAP Scores',
       ref: 'NFR-04',
-      participant: !hideParticipantScores,
+      participant: false,
       researcher: true,
       admin: true,
     },
     {
-      capability: 'Delete Permanent Session Records',
+      capability: 'Delete Permanent PostgreSQL Session Records',
       ref: 'FR-01',
       participant: false,
       researcher: false,
       admin: true,
     },
     {
-      capability: 'Manage Passcode Policies & Access Audit Log',
+      capability: 'Provision Accounts, Governance Policies & Audit Trail',
       ref: 'Figure 4.2',
       participant: false,
       researcher: false,
@@ -145,10 +207,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               ADMINISTRATOR GOVERNANCE CONSOLE · ENPR 401 FR-01 &amp; FIGURE 4.2
             </div>
             <h1 className="text-2xl font-bold tracking-tight mt-0.5">
-              Access Policies, Data Governance &amp; Audit Trail
+              Access Policies, Staff Accounts &amp; PostgreSQL Audit Trail
             </h1>
             <p className="text-sm text-white/80 mt-1 max-w-2xl">
-              Exclusive administrative controls separating data governance from Clinician / Researcher decision support and Participant task execution.
+              Server-enforced administrative controls managing authorized accounts, participant privacy policies, PostgreSQL record governance, and immutable audit logs.
             </p>
           </div>
         </div>
@@ -159,7 +221,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             onClick={() => onSwitchRole('researcher')}
             className="px-4 py-2.5 text-sm font-semibold text-[#1E3E29] bg-white hover:bg-[#EDF6EB] rounded-xl transition-colors"
           >
-            Clinician / Researcher
+            Clinician / Researcher View
           </button>
           <button
             type="button"
@@ -179,10 +241,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             <Lock className="w-5 h-5 text-[#3F7D35] dark:text-[#34D399]" />
             <div>
               <h2 className="text-base font-bold text-[#1E3E29] dark:text-white">
-                Access &amp; Privacy Policies (FR-01 / NFR-04)
+                Server-Enforced Access &amp; Privacy Policies (FR-01 / NFR-04)
               </h2>
               <p className="text-xs text-[#53685B] dark:text-slate-400">
-                Changes take effect immediately across the splash screen and participant views.
+                Authentication is always enforced server-side via scrypt password hashing, HTTP-only session cookies, and CSRF validation.
               </p>
             </div>
           </div>
@@ -191,24 +253,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
               <div>
                 <div className="text-sm font-bold text-[#14241B] dark:text-white">
-                  Require Passcode for Researcher &amp; Admin Entry
+                  Server-Side Authentication &amp; Role Enforcement
                 </div>
                 <p className="text-xs text-[#53685B] dark:text-slate-400 mt-0.5">
-                  When enabled, entering Researcher or Admin from the Turtle-Watch intro requires demo PIN <span className="font-mono font-bold">4010</span>.
+                  All session queries, CSV exports, ML endpoints, and admin actions require a valid server-verified session cookie and CSRF token. Guest assessments are never saved.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleRequirePasscode(!requirePasscode)}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl transition-colors shrink-0 ${
-                  requirePasscode
-                    ? 'bg-[#3F7D35] text-white'
-                    : 'bg-white dark:bg-[#101D16] text-[#53685B] dark:text-slate-300 border border-[#DCE5DE] dark:border-[#21382B]'
-                }`}
-              >
-                {requirePasscode ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                <span>{requirePasscode ? 'PIN ON (4010)' : '1-CLICK DEMO'}</span>
-              </button>
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#3F7D35] text-white shrink-0">
+                <Lock className="w-3.5 h-3.5" />
+                <span>ALWAYS ENFORCED</span>
+              </span>
             </div>
 
             <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
@@ -217,20 +271,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   Hide Clinical ADHD Scores in Participant Mode (NFR-04)
                 </div>
                 <p className="text-xs text-[#53685B] dark:text-slate-400 mt-0.5">
-                  Ensures children/participants see only a friendly completion message while saving full RF + XGBoost SHAP privately.
+                  Persisted in PostgreSQL. Ensures children/participants see only a friendly completion message while clinicians inspect full RF + XGBoost SHAP privately.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleHideParticipantScores(!hideParticipantScores)}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl transition-colors shrink-0 ${
-                  hideParticipantScores
-                    ? 'bg-[#3F7D35] text-white'
-                    : 'bg-amber-100 text-amber-800 border border-amber-300'
-                }`}
-              >
-                <span>{hideParticipantScores ? 'PROTECTED' : 'VISIBLE'}</span>
-              </button>
+              <span className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl shrink-0 bg-[#3F7D35] text-white">
+                PROTECTED
+              </span>
             </div>
           </div>
         </div>
@@ -241,10 +287,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             <Server className="w-5 h-5 text-[#3F7D35] dark:text-[#34D399]" />
             <div>
               <h2 className="text-base font-bold text-[#1E3E29] dark:text-white">
-                3-Tier Architecture Status (Fig. 4.1)
+                Production 3-Tier Architecture (Fig. 4.1)
               </h2>
               <p className="text-xs text-[#53685B] dark:text-slate-400">
-                Section 4.2.1 Software Blueprint Alignment
+                Section 4.2.1 Blueprint · Verified Stage 5 Stack
               </p>
             </div>
           </div>
@@ -252,33 +298,33 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           <div className="space-y-3 text-xs">
             <div className="p-3.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
               <div className="font-mono font-bold text-[#3F7D35] dark:text-[#34D399]">
-                TIER 1 · REACT CLIENT + BROWSER ML
+                TIER 1 · REACT SPA + BALLADEER TASKS
               </div>
               <div className="text-[#14241B] dark:text-slate-200 mt-1">
-                MediaPipe 3D Iris gaze capture, BALLADEER games, and local Dual RF + XGBoost SHAP inference running in browser.
+                9-point webcam calibration, 4-block Robots &amp; 3-level Slackline tasks with zero browser storage of research records or guest data.
               </div>
             </div>
 
             <div className="p-3.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
               <div className="font-mono font-bold text-[#1E3E29] dark:text-[#A7F3D0]">
-                TIER 2 · REST API LAYER
+                TIER 2 · EXPRESS AUTH GATEWAY + FASTAPI ML
               </div>
               <div className="text-[#14241B] dark:text-slate-200 mt-1">
-                Express REST API (<code className="font-mono">/api/sessions</code>) in local mode with automatic browser persistence fallback on static Vercel deploys.
+                Authenticated REST API (<code className="font-mono">/api/*</code>) proxying with <code className="font-mono">X-API-Key</code> to private FastAPI serving all 8 verified Colab pipelines &amp; TreeExplainer SHAP.
               </div>
             </div>
 
             <div className="p-3.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] flex items-center justify-between">
               <div>
                 <div className="font-mono font-bold text-[#1E3E29] dark:text-[#A7F3D0]">
-                  TIER 3 · SESSION PERSISTENCE
+                  TIER 3 · POSTGRESQL PERSISTENCE
                 </div>
                 <div className="text-[#53685B] dark:text-slate-400 mt-0.5">
-                  Stored Screening Records / Audit Events
+                  Consented Sessions / Audit Events / Staff Accounts
                 </div>
               </div>
               <div className="text-right font-mono font-bold text-base text-[#1E3E29] dark:text-white tabular-nums">
-                {sessions.length} / {auditLogs.length}
+                {sessions.length} / {auditLogs.length} / {users.length}
               </div>
             </div>
           </div>
@@ -294,7 +340,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               Role-Based Access Matrix (FR-01)
             </h2>
             <p className="text-xs text-[#53685B] dark:text-slate-400">
-              Clear separation of permissions across Participant, Researcher, and Administrator actors.
+              Enforced on the Express backend across Guest Participant, Researcher, and Administrator actors.
             </p>
           </div>
         </div>
@@ -304,7 +350,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               <tr>
                 <th className="px-5 py-3.5">Capability</th>
                 <th className="px-4 py-3.5">Report Ref</th>
-                <th className="px-4 py-3.5 text-center">Participant</th>
+                <th className="px-4 py-3.5 text-center">Guest Participant</th>
                 <th className="px-4 py-3.5 text-center">Clinician / Researcher</th>
                 <th className="px-4 py-3.5 text-center">Administrator</th>
               </tr>
@@ -346,7 +392,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         </div>
       </div>
 
-      {/* Bottom 2-Column Row: Exclusive Record Deletion + Live Audit Log */}
+      {/* Bottom 2-Column Row: Exclusive Record Deletion + Live PostgreSQL Audit Log */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Exclusive Session Data Governance */}
         <div className="lg:col-span-5 bg-white dark:bg-[#101D16] rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] p-6 space-y-4">
@@ -356,7 +402,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 Session Record Governance
               </h2>
               <p className="text-xs text-[#53685B] dark:text-slate-400">
-                Only Administrators can permanently remove cohort records.
+                Only Administrators can permanently delete PostgreSQL cohort records.
               </p>
             </div>
             <span className="text-xs font-mono font-bold text-[#3F7D35] dark:text-[#34D399]">
@@ -364,10 +410,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             </span>
           </div>
 
+          {deleteError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300">
+              {deleteError}
+            </div>
+          )}
+
           <div className="max-h-72 overflow-y-auto divide-y divide-[#DCE5DE]/70 dark:divide-[#21382B]">
             {sessions.length === 0 ? (
               <div className="py-6 text-sm text-center text-[#53685B] dark:text-slate-400">
-                No sessions stored yet.
+                No consented sessions stored in PostgreSQL yet.
               </div>
             ) : (
               sessions.map(s => (
@@ -404,17 +456,17 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           </div>
         </div>
 
-        {/* Full Access & Session Audit Log */}
+        {/* Full PostgreSQL Access & Session Audit Log */}
         <div className="lg:col-span-7 bg-white dark:bg-[#101D16] rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE5DE] dark:border-[#21382B] pb-3">
             <div className="flex items-center gap-2.5">
               <FileText className="w-5 h-5 text-[#3F7D35] dark:text-[#34D399]" />
               <div>
                 <h2 className="text-base font-bold text-[#1E3E29] dark:text-white">
-                  Access &amp; Activity Audit Log
+                  PostgreSQL Access &amp; Activity Audit Log
                 </h2>
                 <p className="text-xs text-[#53685B] dark:text-slate-400">
-                  Real-time trace of role access, imports, exports, and deletions.
+                  Server-recorded immutable trail of logins, account actions, saves, exports, and deletions.
                 </p>
               </div>
             </div>
@@ -427,15 +479,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               >
                 <Download className="w-3.5 h-3.5 text-[#3F7D35] dark:text-[#34D399]" />
                 <span>Export JSON</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClearAuditLogs}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#53685B] hover:text-rose-600 bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-lg transition-colors"
-                title="Clear browser audit trail"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Clear</span>
               </button>
             </div>
           </div>
@@ -484,6 +527,228 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           </div>
         </div>
       </div>
+      <details className="rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] bg-white dark:bg-[#101D16] p-4">
+        <summary className="cursor-pointer text-sm font-semibold text-[#1E3E29] dark:text-white">Account management</summary>
+        <div className="mt-4">
+      {/* Staff Account Provisioning & Directory */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-5 bg-white dark:bg-[#101D16] rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] p-6 space-y-4">
+          <div className="flex items-center gap-2.5 border-b border-[#DCE5DE] dark:border-[#21382B] pb-3">
+            <UserPlus className="w-5 h-5 text-[#3F7D35] dark:text-[#34D399]" />
+            <div>
+              <h2 className="text-base font-bold text-[#1E3E29] dark:text-white">
+                Provision Authorized Account
+              </h2>
+              <p className="text-xs text-[#53685B] dark:text-slate-400">
+                Create Participant, Clinician / Researcher, or Administrator accounts.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleCreateUser} className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                Full Name
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={newDisplayName}
+                onChange={e => setNewDisplayName(e.target.value)}
+                placeholder="Dr. Amina Al-Mansoori"
+                className="w-full px-3 py-2 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={newEmail}
+                  onChange={e => setNewEmail(e.target.value)}
+                  placeholder="clinician@ud.ac.ae"
+                  className="w-full px-3 py-2 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                  Role
+                </label>
+                <select
+                  value={newRole}
+                  onChange={e => setNewRole(e.target.value as UserRole)}
+                  className="w-full px-3 py-2 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white"
+                >
+                  <option value="researcher">Clinician / Researcher</option>
+                  <option value="participant">Participant</option>
+                  <option value="admin">Administrator</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                Initial Password (min 10 characters)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={10}
+                value={newPassword}
+                onChange={e => setNewPassword(e.target.value)}
+                placeholder="Strong passphrase (10+ chars)"
+                className="w-full px-3 py-2 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white"
+              />
+            </div>
+
+            {userFormError && (
+              <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{userFormError}</span>
+              </div>
+            )}
+
+            {userFormSuccess && (
+              <div className="p-2.5 rounded-xl bg-[#EDF6EB] dark:bg-[#152E1E] text-xs text-[#1E3E29] dark:text-[#A7F3D0] font-medium">
+                {userFormSuccess}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isCreatingUser}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-bold text-white bg-[#1E3E29] hover:bg-[#152E1E] dark:bg-[#3F7D35] dark:hover:bg-[#5A9E47] disabled:opacity-60 rounded-xl transition-colors"
+            >
+              {isCreatingUser ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+              <span>Create Authorized Account</span>
+            </button>
+          </form>
+        </div>
+
+        <div className="lg:col-span-7 bg-white dark:bg-[#101D16] rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#DCE5DE] dark:border-[#21382B] pb-3">
+            <div className="flex items-center gap-2.5">
+              <Users className="w-5 h-5 text-[#3F7D35] dark:text-[#34D399]" />
+              <div>
+                <h2 className="text-base font-bold text-[#1E3E29] dark:text-white">
+                  Authorized Account Directory
+                </h2>
+                <p className="text-xs text-[#53685B] dark:text-slate-400">
+                  Deactivating an account immediately revokes its active server sessions.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-mono font-bold text-[#3F7D35] dark:text-[#34D399]">
+              {users.length} accounts
+            </span>
+          </div>
+
+          <div className="max-h-72 overflow-y-auto divide-y divide-[#DCE5DE]/70 dark:divide-[#21382B]">
+            {isLoadingUsers ? (
+              <div className="py-6 text-center text-xs text-[#53685B] dark:text-slate-400">
+                Loading accounts...
+              </div>
+            ) : users.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#53685B] dark:text-slate-400">
+                No accounts found.
+              </div>
+            ) : (
+              users.map(user => (
+                <div key={user.id} className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-[#14241B] dark:text-white truncate">
+                      {user.displayName}{' '}
+                      <span className="text-xs font-mono font-semibold text-[#3F7D35] dark:text-[#34D399] uppercase">
+                        [{user.role}]
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono text-[#53685B] dark:text-slate-400 truncate">
+                      {user.email}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-xs font-mono font-bold ${
+                        user.isActive ? 'text-[#3F7D35] dark:text-[#34D399]' : 'text-rose-600'
+                      }`}
+                    >
+                      {user.isActive ? 'ACTIVE' : 'DISABLED'}
+                    </span>
+                    {user.id !== currentUserId && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUserStatus(user)}
+                        className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-[#DCE5DE] dark:border-[#21382B] text-[#53685B] dark:text-slate-300 hover:bg-[#F6F8F6] dark:hover:bg-[#172A20]"
+                      >
+                        {user.isActive ? 'Disable' : 'Enable'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+        </div>
+      </details>
+      <ResearchConsentPanel enabled={researchCollectionEnabled} />
     </div>
   );
 };
+function ResearchConsentPanel({ enabled }: { enabled: boolean }) {
+  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+  const field = 'w-full rounded-xl border border-[#DCE5DE] dark:border-[#21382B] bg-[#F6F8F6] dark:bg-[#0A120E] p-2.5 text-sm';
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setSaving(true);
+    setMessage('');
+    try {
+      await api.verifyResearchConsent(String(values.get('participantId')).trim(),
+        values.get('consentKind') === 'guardian' ? 'guardian' : 'adult',
+        String(values.get('receiptRef')).trim());
+      form.reset();
+      setMessage('Consent verification recorded.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to record consent verification.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <details className="rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] bg-white dark:bg-[#101D16] p-4">
+      <summary className="cursor-pointer text-sm font-semibold">Research consent</summary>
+      {enabled ? (
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-sm">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label>Patient ID<input className={field} name="participantId" required maxLength={64} /></label>
+            <label>Verified consent<select className={field} name="consentKind" required>
+              <option value="adult">Adult consent</option>
+              <option value="guardian">Guardian permission and applicable participant assent</option>
+            </select></label>
+            <label>Opaque receipt reference<input className={field} name="receiptRef" required maxLength={80} /></label>
+          </div>
+          <label className="flex gap-2"><input type="checkbox" required />
+            I verified the consent documentation for this Patient ID under the approved study.
+          </label>
+          <button className="rounded-xl bg-[#3F7D35] px-4 py-2 font-semibold text-white disabled:opacity-50" disabled={saving}>
+            Record consent verification
+          </button>
+          {message && <p role="status">{message}</p>}
+        </form>
+      ) : <p className="mt-3 text-sm">Research collection is paused pending institutional approval.</p>}
+    </details>
+  );
+}

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { simulateDegradationTest } from '../services/mlModel';
+import React, { useEffect, useState } from 'react';
+import { runDegradationComparisonAsync } from '../services/mlModel';
+import { MLPrediction } from '../types';
 import {
   Brain,
   Sliders,
@@ -11,35 +12,76 @@ import {
   CheckCircle2,
   AlertCircle,
   ChevronRight,
+  Loader2,
 } from 'lucide-react';
 
 export const ExplainabilityStudio: React.FC = () => {
   const [lossLevel, setLossLevel] = useState<number>(40);
   const [lossType, setLossType] = useState<'fragmented' | 'block'>('fragmented');
-  const [isAugmented, setIsAugmented] = useState<boolean>(true);
-  const [activeModelTab, setActiveModelTab] = useState<'rf' | 'svm' | 'lr'>('rf');
+  const [simResult, setSimResult] = useState<{
+    sqiScore: number;
+    gazeOnlyPrediction: MLPrediction;
+    gazePlusIntPrediction: MLPrediction;
+  } | null>(null);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Baseline sample features for live degradation experiment
-  const sampleFeatures = {
-    et_dwell_mean_s: 0.42,
-    et_dwell_sd_s: 0.38,
-    et_dwell_cv: 0.90,
-    et_dwell_max_s: 2.2,
-    short_dwell_ratio: 0.32,
-    et_row_sd: 1.25,
-    spatial_entropy: 3.1,
-    et_trans_dist_mean: 145,
-    et_trans_dist_sd: 85,
-    direction_entropy: 2.4,
-    et_dwell_rate_change: -0.22,
-    et_dwells_per_min_q1: 38,
-    interruption_frequency_per_min: 7.5,
-    mean_interruption_duration_s: 1.6,
-    total_gap_time_s: 22,
-    longest_gap_s: 3.2,
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoading(true);
+    setSimError(null);
 
-  const simResult = simulateDegradationTest(sampleFeatures, 11, lossLevel, lossType);
+    const sampleFeatures = {
+      et_dwell_mean_s: 0.42,
+      et_dwell_sd_s: 0.38,
+      et_dwell_cv: 0.90,
+      et_dwell_max_s: 2.2,
+      short_dwell_ratio: 0.32,
+      et_row_sd: 1.25,
+      spatial_entropy: 3.1,
+      et_trans_dist_mean: 5.2,
+      et_trans_dist_sd: 2.1,
+      direction_entropy: 2.4,
+      et_dwell_rate_change: -0.22,
+      et_dwells_per_min_q1: 38,
+      interruption_frequency_per_min: 7.5,
+      mean_interruption_duration_s: 1.6,
+      total_gap_time_s: 22,
+      longest_gap_s: 3.2,
+    };
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await runDegradationComparisonAsync(
+          sampleFeatures,
+          11,
+          lossLevel,
+          lossType,
+          'rf_gaze',
+          'rf_gaze_int',
+          controller.signal
+        );
+        if (!controller.signal.aborted) {
+          setSimResult(res);
+          setSimError(null);
+          setIsLoading(false);
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) return;
+        setSimResult(null);
+        setSimError(
+          err?.message ||
+            'Python ML inference service is unavailable. No simulated prediction was substituted.'
+        );
+        setIsLoading(false);
+      }
+    }, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [lossLevel, lossType]);
 
   // Table 4.15 data from paper
   const degradationTableData = [
@@ -309,17 +351,8 @@ export const ExplainabilityStudio: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setIsAugmented(!isAugmented)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                isAugmented
-                  ? 'bg-cyan-50 dark:bg-cyan-950/60 border-cyan-300 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              Augmented Training: {isAugmented ? 'ENABLED' : 'DISABLED'}
-            </button>
+          <div className="text-xs font-mono text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/40 px-3 py-1.5 rounded-lg border border-cyan-200 dark:border-cyan-800">
+            Live FastAPI: rf_gaze vs rf_gaze_int
           </div>
         </div>
 
@@ -390,37 +423,53 @@ export const ExplainabilityStudio: React.FC = () => {
         </div>
 
         {/* Live Simulation Outcomes */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-            <span className="text-xs text-slate-400 font-mono">Calculated SQI Under Loss</span>
-            <div className="text-2xl font-mono font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-              {simResult.sqiScore}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Fragmented loss lowers SQI less than block loss despite doing more harm to dwell features.
-            </p>
+        {simError ? (
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              <strong>Python ML Service Unavailable:</strong> {simError}
+            </span>
           </div>
+        ) : isLoading && !simResult ? (
+          <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-2 text-xs font-mono text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-cyan-600" />
+            <span>Querying fitted gaze-only &amp; gaze+interruption pipelines...</span>
+          </div>
+        ) : simResult ? (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <span className="text-xs text-slate-400 font-mono">Calculated SQI Under Loss</span>
+              <div className="text-2xl font-mono font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                {simResult.sqiScore}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Fragmented loss lowers SQI less than block loss despite doing more harm to dwell features.
+              </p>
+            </div>
 
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-            <span className="text-xs text-slate-400 font-mono">Expected Model ROC-AUC</span>
-            <div className="text-2xl font-mono font-bold text-cyan-600 dark:text-cyan-400 mt-1 tabular-nums">
-              {isAugmented ? simResult.expectedRocAuc : (simResult.expectedRocAuc - 0.08).toFixed(2)}
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <span className="text-xs text-slate-400 font-mono">Gaze-Only (rf_gaze)</span>
+              <div className="text-2xl font-mono font-bold text-cyan-600 dark:text-cyan-400 mt-1 tabular-nums">
+                {simResult.gazeOnlyPrediction.predictedClass} ·{' '}
+                {(simResult.gazeOnlyPrediction.probabilityADHD * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Genuine fitted 37-feature gaze pipeline prediction under {lossLevel}% {lossType} loss.
+              </p>
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">
-              RF maintains ROC-AUC &gt;= 0.63 up to 60% loss; augmented training recovers performance.
-            </p>
-          </div>
 
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-            <span className="text-xs text-slate-400 font-mono">Classifier Output Drift</span>
-            <div className="text-2xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1 font-mono">
-              {simResult.prediction.predictedClass}
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <span className="text-xs text-slate-400 font-mono">Gaze + Int (rf_gaze_int)</span>
+              <div className="text-2xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
+                {simResult.gazePlusIntPrediction.predictedClass} ·{' '}
+                {(simResult.gazePlusIntPrediction.probabilityADHD * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Genuine fitted 49-feature gaze + interruption pipeline output.
+              </p>
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Posterior ADHD probability: {(simResult.prediction.probabilityADHD * 100).toFixed(0)}%
-            </p>
           </div>
-        </div>
+        ) : null}
 
         {/* Degradation Benchmark Matrix from Paper */}
         <div className="space-y-2">

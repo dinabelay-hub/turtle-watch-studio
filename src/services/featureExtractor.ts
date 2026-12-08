@@ -8,31 +8,37 @@ import {
 } from '../types';
 
 /**
- * Calculates Signal Quality Index (SQI) per Equation 4.1:
- * SQI = w1 * (1 - Rloss) + w2 * Cvalid + w3 * Sstability, with w1 = w2 = w3 = 1/3
- * Also computes Fragmentation Rate (RQ2: short gaps < 2s split dwells and distort dwell SD/CV
- * more severely than contiguous block loss while lowering SQI less).
+ * Calculates Signal Quality Index (SQI) per original feature_extraction.py quality_features():
+ * SQI = (1/3) * q_valid_ratio + (1/3) * q_completion + (1/3) * s_stability
+ *  - q_valid_ratio = min(valid_s / nominal_s, 1.0) = 1 - R_loss
+ *  - q_completion  = min(reached_s / nominal_s, 1.0)
+ *  - s_stability   = 1 - min(longest_gap_s / 60.0, 1.0)
+ * Uses original BALLADEER 0.10s interruption threshold (GAP_S = 0.10).
+ * Authoritative ML-ready SQI & features are computed server-side via ml-service/feature_extraction.py.
  */
 export function calculateSQI(
   totalDurationSeconds: number,
   validGazeSeconds: number,
   longestGapSeconds: number,
-  interruptions: InterruptionEvent[] = []
+  interruptions: InterruptionEvent[] = [],
+  nominalDurationSeconds?: number
 ): SignalQualityIndex {
   const safeTotal = Math.max(1, totalDurationSeconds);
-  const rLoss = Math.max(0, Math.min(1, (safeTotal - validGazeSeconds) / safeTotal));
-  const cValid = Math.max(0, Math.min(1, validGazeSeconds / safeTotal));
-  const sStability = Math.max(0, Math.min(1, 1 - longestGapSeconds / 60));
+  const nominal = Math.max(1, nominalDurationSeconds ?? safeTotal);
+  const validRatio = Math.max(0, Math.min(1, validGazeSeconds / nominal));
+  const rLoss = Math.max(0, Math.min(1, 1 - validRatio));
+  const cValid = Math.max(0, Math.min(1, safeTotal / nominal));
+  const sStability = Math.max(0, Math.min(1, 1 - Math.min(longestGapSeconds / 60, 1)));
 
-  const score = Number(((1 / 3) * (1 - rLoss) + (1 / 3) * cValid + (1 / 3) * sStability).toFixed(3));
+  const score = Number(((1 / 3) * validRatio + (1 / 3) * cValid + (1 / 3) * sStability).toFixed(3));
 
   let rating: SignalQualityIndex['rating'] = 'UNRELIABLE';
   if (score >= 0.8) rating = 'EXCELLENT';
   else if (score >= 0.6) rating = 'ADEQUATE';
   else if (score >= 0.4) rating = 'DEGRADED';
 
-  // Count fragmented short drops (< 2.0s) per minute (RQ2 metric)
-  const shortGaps = interruptions.filter(i => i.duration > 0.08 && i.duration < 2.0).length;
+  // Count fragmented short drops (0.10s < dur < 2.0s) per minute (RQ2 metric)
+  const shortGaps = interruptions.filter(i => i.duration > 0.10 && i.duration < 2.0).length;
   const fragmentationRatePerMin = Number(((shortGaps / safeTotal) * 60).toFixed(1));
   let fragmentationRisk: SignalQualityIndex['fragmentationRisk'] = 'LOW';
   if (fragmentationRatePerMin >= 12) fragmentationRisk = 'HIGH';
@@ -310,26 +316,28 @@ export interface StageCaptureData {
   validGazeSeconds: number;
   sqi: SignalQualityIndex;
   behavioralMetrics: BehavioralTaskMetrics;
+  nominalDurationSeconds?: number;
+  abbreviatedDemo?: boolean;
 }
 
 /**
  * Merges Stage 1 (Attention Robots) and Stage 2 (Attention Slackline) into a single
- * 1-to-1 BALLADEER participant feature vector:
- *  - Primary grid gaze features (et_*) & beh_rb_* come from Attention Robots
- *  - Flag ROI focus ratio (et_sl_focus_ratio) & beh_sl_* RT features come from Attention Slackline
- *  - Signal Quality (SQI + RQ2 Fragmentation) spans both stages continuously
+ * BALLADEER participant capture payload while preserving raw 4-block Robots records,
+ * maxBots, and 3-level (1, 6, 11) Slackline events for authoritative Python extraction.
  */
 export function mergeBalladeerBatterySession(
   robots: StageCaptureData,
   slackline: StageCaptureData
 ): {
   gazePoints: GazePoint[];
+  robotsGazePoints: GazePoint[];
   interruptions: InterruptionEvent[];
   durationSeconds: number;
   validGazeSeconds: number;
   sqi: SignalQualityIndex;
   extractedFeatures: ExtractedFeatures;
   behavioralMetrics: BehavioralTaskMetrics;
+  abbreviatedDemo: boolean;
 } {
   const robotsOffsetMs = robots.durationSeconds * 1000;
   const shiftedSlacklineGaze = slackline.gazePoints.map(pt => ({
@@ -354,16 +362,16 @@ export function mergeBalladeerBatterySession(
 
   const combinedSqi = calculateSQI(totalDuration, totalValid, longestGap, combinedInterruptions);
 
-  // Extract Robots grid-gaze + beh_rb_* features faithfully from Stage 1
+  // Extract Robots grid-gaze + beh_rb_* summary from Stage 1 (UI preview; Python is authoritative)
   const robotsFeatures = extractFeaturesFromGaze(
     robots.gazePoints,
-    combinedInterruptions,
+    robots.interruptions,
     robots.durationSeconds,
     robots.behavioralMetrics,
     'attention-robots'
   );
 
-  // Extract Slackline et_sl_focus_ratio + beh_sl_* features faithfully from Stage 2
+  // Extract Slackline et_sl_focus_ratio + beh_sl_* summary from Stage 2
   const slacklineFeatures = extractFeaturesFromGaze(
     slackline.gazePoints,
     slackline.interruptions,
@@ -400,6 +408,13 @@ export function mergeBalladeerBatterySession(
     et_sl_focus_ratio: slacklineFeatures.et_sl_focus_ratio,
   };
 
+  const abbreviatedDemo = Boolean(
+    robots.abbreviatedDemo ||
+      slackline.abbreviatedDemo ||
+      robots.behavioralMetrics.abbreviatedDemo ||
+      slackline.behavioralMetrics.abbreviatedDemo
+  );
+
   const behavioralMetrics: BehavioralTaskMetrics = {
     taskType: 'balladeer-battery',
     hits: combinedHits,
@@ -409,11 +424,16 @@ export function mergeBalladeerBatterySession(
     rowsCompleted: robots.behavioralMetrics.rowsCompleted,
     totalRows: robots.behavioralMetrics.totalRows,
     speedSdSeconds: robots.behavioralMetrics.speedSdSeconds,
+    robotsBlocks: robots.behavioralMetrics.robotsBlocks,
+    robotsMaxBots: robots.behavioralMetrics.robotsMaxBots,
     trialsCompleted: slackline.behavioralMetrics.trialsCompleted,
     totalTrials: slackline.behavioralMetrics.totalTrials,
     rtMeanMs: slackline.behavioralMetrics.rtMeanMs,
     rtSdMs: slackline.behavioralMetrics.rtSdMs,
     focusRatio: slackline.behavioralMetrics.focusRatio,
+    slacklineLevelsPresent: slackline.behavioralMetrics.slacklineLevelsPresent,
+    slacklineEvents: slackline.behavioralMetrics.slacklineEvents,
+    abbreviatedDemo,
     robotsSummary: {
       hits: robots.behavioralMetrics.hits ?? 0,
       commissions: robots.behavioralMetrics.commissions ?? 0,
@@ -434,11 +454,13 @@ export function mergeBalladeerBatterySession(
 
   return {
     gazePoints: combinedGaze,
+    robotsGazePoints: robots.gazePoints,
     interruptions: combinedInterruptions,
     durationSeconds: totalDuration,
     validGazeSeconds: totalValid,
     sqi: combinedSqi,
     extractedFeatures,
     behavioralMetrics,
+    abbreviatedDemo,
   };
 }

@@ -4,6 +4,7 @@ import {
   InterruptionEvent,
   SignalQualityIndex,
   BehavioralTaskMetrics,
+  RobotsBlockRecord,
 } from '../types';
 import { calculateSQI } from '../services/featureExtractor';
 import {
@@ -36,6 +37,8 @@ interface AttentionRobotsTaskProps {
     validGazeSeconds: number;
     sqi: SignalQualityIndex;
     behavioralMetrics: BehavioralTaskMetrics;
+    nominalDurationSeconds?: number;
+    abbreviatedDemo?: boolean;
   }) => void;
   onAbort: () => void;
   batteryStage?: {
@@ -307,7 +310,7 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
     }
   };
 
-  // Compute exact BALLADEER behavioral features from the grid & click timestamps
+  // Compute exact BALLADEER 4-block behavioral features & maxBots per row without silent zero-filling
   const computeBehavioralMetrics = useCallback(
     (completedRowsCount: number): BehavioralTaskMetrics => {
       const evaluatedRows = Math.max(1, Math.min(grid.length, completedRowsCount));
@@ -316,22 +319,89 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
       let commissions = 0;
       let omissions = 0;
 
+      // Per-row furthest processed robot index (maxBots) and block partitioning
+      const robotsMaxBots: number[] = [];
+      const rowStats: Array<{ processed: number; omissions: number; commissions: number }> = [];
+
       for (let r = 0; r < evaluatedRows; r++) {
-        for (const cell of grid[r]) {
+        let rowOmissions = 0;
+        let rowCommissions = 0;
+        let furthestClickedCol = -1;
+
+        for (let c = 0; c < grid[r].length; c++) {
+          const cell = grid[r][c];
+          if (cell.clicked && c > furthestClickedCol) {
+            furthestClickedCol = c;
+          }
           if (cell.isTarget) {
             totalTargets++;
             if (cell.clicked) hits++;
-            else omissions++;
+            else {
+              omissions++;
+              rowOmissions++;
+            }
           } else if (cell.clicked) {
             commissions++;
+            rowCommissions++;
           }
         }
+
+        const processedInRow = furthestClickedCol >= 0 ? furthestClickedCol + 1 : 0;
+        robotsMaxBots.push(processedInRow);
+        rowStats.push({
+          processed: processedInRow,
+          omissions: rowOmissions,
+          commissions: rowCommissions,
+        });
+      }
+
+      // Partition evaluated rows into canonical 4 BALLADEER blocks (b1..b4) only when >= 4 rows exist
+      const robotsBlocks: RobotsBlockRecord[] = [];
+      if (evaluatedRows >= 4) {
+        const blockRanges: Array<[number, number]> =
+          grid.length === 14
+            ? [
+                [0, 4],   // Block 1: rows 0..3
+                [4, 7],   // Block 2: rows 4..6
+                [7, 11],  // Block 3: rows 7..10
+                [11, 14], // Block 4: rows 11..13
+              ]
+            : [
+                [0, Math.floor(evaluatedRows * 0.25)],
+                [Math.floor(evaluatedRows * 0.25), Math.floor(evaluatedRows * 0.5)],
+                [Math.floor(evaluatedRows * 0.5), Math.floor(evaluatedRows * 0.75)],
+                [Math.floor(evaluatedRows * 0.75), evaluatedRows],
+              ];
+
+        blockRanges.forEach(([startR, endR], idx) => {
+          const actualEnd = Math.min(evaluatedRows, endR);
+          if (actualEnd <= startR) return;
+          const slice = rowStats.slice(startR, actualEnd);
+          if (slice.length === 0) return;
+          const meanSpeed = slice.reduce((acc, s) => acc + s.processed, 0) / slice.length;
+          const blockOm = slice.reduce((acc, s) => acc + s.omissions, 0);
+          const blockCom = slice.reduce((acc, s) => acc + s.commissions, 0);
+          robotsBlocks.push({
+            block: (idx + 1) as 1 | 2 | 3 | 4,
+            speed: Number(meanSpeed.toFixed(4)),
+            omissions: blockOm,
+            commissions: blockCom,
+          });
+        });
       }
 
       const denom = Math.max(1, totalTargets + commissions);
       const accuracyPct = Number(((hits / denom) * 100).toFixed(1));
 
-      // Compute inter-click timing variability (beh_rb_speed_sd)
+      // Compute block speed SD (ddof=1) matching feature_extraction.py beh_rb_speed_sd when 4 blocks exist
+      let speedSdSeconds: number | undefined;
+      if (robotsBlocks.length === 4) {
+        const speeds = robotsBlocks.map(b => b.speed);
+        const meanSpd = speeds.reduce((a, b) => a + b, 0) / 4;
+        const varSpd = speeds.reduce((acc, v) => acc + Math.pow(v - meanSpd, 2), 0) / 3;
+        speedSdSeconds = Number(Math.sqrt(varSpd).toFixed(3));
+      }
+
       const intervalsSec: number[] = [];
       for (let i = 1; i < clickTimestamps.length; i++) {
         const delta = (clickTimestamps[i] - clickTimestamps[i - 1]) / 1000;
@@ -340,13 +410,7 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
       const meanInterSec =
         intervalsSec.length > 0
           ? intervalsSec.reduce((a, b) => a + b, 0) / intervalsSec.length
-          : 1.4;
-      const varianceSec =
-        intervalsSec.length > 1
-          ? intervalsSec.reduce((acc, v) => acc + Math.pow(v - meanInterSec, 2), 0) /
-            (intervalsSec.length - 1)
-          : 0.25;
-      const speedSdSeconds = Number(Math.sqrt(varianceSec).toFixed(3));
+          : undefined;
 
       return {
         taskType: 'attention-robots',
@@ -358,10 +422,13 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
         rowsCompleted: evaluatedRows,
         totalRows: grid.length,
         speedSdSeconds,
-        meanInterClickMs: Math.round(meanInterSec * 1000),
+        meanInterClickMs: meanInterSec !== undefined ? Math.round(meanInterSec * 1000) : undefined,
+        robotsBlocks,
+        robotsMaxBots,
+        abbreviatedDemo: preset === 'demo',
       };
     },
-    [grid, clickTimestamps]
+    [grid, clickTimestamps, preset]
   );
 
   const finalizeSession = useCallback(
@@ -375,7 +442,8 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
       const validSec = validGazeSecondsRef.current;
       const maxGap = longestGapRef.current;
       const gaps = [...interruptionsRef.current];
-      const sqi = calculateSQI(dur, validSec, maxGap, gaps);
+      const nominalDurationSeconds = preset === 'balladeer' ? 279 : config.rows * config.secondsPerRow;
+      const sqi = calculateSQI(dur, validSec, maxGap, gaps, nominalDurationSeconds);
       const behavioralMetrics = computeBehavioralMetrics(completedRowsCount);
       onFinishSession({
         gazePoints: [...gazeHistoryRef.current],
@@ -384,9 +452,18 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
         validGazeSeconds: validSec,
         sqi,
         behavioralMetrics,
+        nominalDurationSeconds,
+        abbreviatedDemo: preset === 'demo',
       });
     },
-    [computeBehavioralMetrics, onFinishSession, batteryStage?.keepFullscreenOnComplete]
+    [
+      computeBehavioralMetrics,
+      onFinishSession,
+      batteryStage?.keepFullscreenOnComplete,
+      preset,
+      config.rows,
+      config.secondsPerRow,
+    ]
   );
 
   const finalizeSessionRef = useRef(finalizeSession);
@@ -492,7 +569,7 @@ export const AttentionRobotsTask: React.FC<AttentionRobotsTaskProps> = ({
 
     const history = gazeHistoryRef.current;
     history.push(pt);
-    if (history.length > 8000) {
+    if (history.length > 25000) {
       history.shift();
     }
   }, [currentGaze, phase, isSimulated]);

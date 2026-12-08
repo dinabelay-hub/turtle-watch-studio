@@ -186,8 +186,8 @@ export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ sessio
 
         {/* Tab Content Area */}
         <div className="flex-1 p-6 overflow-y-auto space-y-6">
-          {/* Metadata pill strip */}
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400 pb-2 border-b border-slate-100 dark:border-slate-800">
+          {/* Metadata & Evidence Provenance strip */}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 pb-2 border-b border-slate-100 dark:border-slate-800">
             <span className="flex items-center gap-1 font-mono">
               <User className="w-3.5 h-3.5" />
               {session.participantId} (Age {session.participantAge}, {session.participantGender})
@@ -202,7 +202,32 @@ export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ sessio
               <Activity className="w-3.5 h-3.5 text-cyan-500" />
               SQI: {sqi.score} ({sqi.rating})
             </span>
+            {session.evidenceCategory && (
+              <>
+                <span>·</span>
+                <span className="font-mono font-semibold text-amber-700 dark:text-amber-400 uppercase text-[11px]">
+                  {session.evidenceCategory.replace(/_/g, ' ')}
+                </span>
+              </>
+            )}
           </div>
+
+          {session.qualityReport && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 text-[11px] font-mono space-y-1">
+              <div className="font-bold text-slate-800 dark:text-slate-200">
+                Quality Mode: {session.qualityReport.mode} ({session.qualityReport.effective_sampling_hz.toFixed(1)} Hz · gap cutoff {session.qualityReport.interruption_threshold_s.toFixed(2)}s)
+              </div>
+              <div className="text-slate-600 dark:text-slate-400">
+                Original 60 Hz SQI: {session.qualityReport.original_research_sqi.q_SQI?.toFixed(3) ?? '—'}
+                {session.qualityReport.webcam_adapted_sqi
+                  ? ` · Webcam-Adapted SQI: ${session.qualityReport.webcam_adapted_sqi.q_SQI?.toFixed(3) ?? '—'}`
+                  : ''}
+              </div>
+              <div className="font-sans text-slate-500 dark:text-slate-400">
+                {session.qualityReport.adaptation_note}
+              </div>
+            </div>
+          )}
 
           {/* TAB 1: Video & Gaze Replay */}
           {activeTab === 'replay' && (
@@ -388,18 +413,44 @@ export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ sessio
             <div className="space-y-4">
               {modelInference ? (
                 <>
-                  <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-100 dark:border-slate-800 flex justify-between items-center text-xs">
-                    <div>
-                      <span className="text-slate-400 font-mono text-[11px]">Predicted Class:</span>
-                      <div className="text-base font-bold font-mono text-slate-900 dark:text-white mt-0.5">
-                        {modelInference.predictedClass} ({Math.round(modelInference.confidence * 100)}% Confidence)
+                  <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-100 dark:border-slate-800 space-y-2 text-xs">
+                    <div className="flex justify-between items-center gap-2">
+                      <div>
+                        <span className="text-slate-400 font-mono text-[11px]">
+                          {modelInference.modelUsed}
+                        </span>
+                        <div className="text-base font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                          {modelInference.predictedClass} ({Math.round(modelInference.confidence * 100)}% Confidence)
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-slate-400 font-mono text-[11px]">
+                          {modelInference.scoreType === 'decision_function'
+                            ? 'Decision Score:'
+                            : 'Posterior ADHD Probability:'}
+                        </span>
+                        <div className="text-base font-bold font-mono text-cyan-600 dark:text-cyan-400 mt-0.5 tabular-nums">
+                          {modelInference.scoreType === 'decision_function'
+                            ? (modelInference.score ?? 0).toFixed(3)
+                            : `${(modelInference.probabilityADHD * 100).toFixed(1)}%`}
+                        </div>
                       </div>
                     </div>
-                    <div className="text-right">
-                      <span className="text-slate-400 font-mono text-[11px]">Posterior ADHD Probability:</span>
-                      <div className="text-base font-bold font-mono text-cyan-600 dark:text-cyan-400 mt-0.5">
-                        {(modelInference.probabilityADHD * 100).toFixed(1)}%
-                      </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-slate-200/70 dark:border-slate-700/60 text-[11px] font-mono text-slate-500">
+                      <span>Cutoff: {(modelInference.threshold ?? 0.41).toFixed(2)}</span>
+                      {modelInference.shapOutputScale && (
+                        <span>· Scale: {modelInference.shapOutputScale}</span>
+                      )}
+                      {modelInference.shapBaseValue !== undefined && (
+                        <span>· Base: {modelInference.shapBaseValue.toFixed(4)}</span>
+                      )}
+                      {modelInference.shapAdditivityError !== undefined && (
+                        <span>· Additivity err: {modelInference.shapAdditivityError.toExponential(1)}</span>
+                      )}
+                      {(modelInference.missingFeaturesImputedCount ?? 0) > 0 && (
+                        <span>· Imputed cols: {modelInference.missingFeaturesImputedCount}</span>
+                      )}
                     </div>
                   </div>
 
@@ -407,24 +458,59 @@ export const SessionDetailDrawer: React.FC<SessionDetailDrawerProps> = ({ sessio
                     <div className="font-semibold text-slate-700 dark:text-slate-300">
                       Feature Attributions (SHAP Waterfall)
                     </div>
-                    {modelInference.shapTopContributions.map((c, i) => (
-                      <div
-                        key={i}
-                        className="flex items-center justify-between p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700"
-                      >
-                        <div>
-                          <span className="font-medium text-slate-900 dark:text-white">{c.feature}</span>
-                          <span className="text-slate-400 ml-2 font-mono text-[11px]">(Val: {c.value})</span>
+                    {modelInference.shapTopContributions.length > 0 ? (
+                      modelInference.shapTopContributions.map((c, i) => (
+                        <div
+                          key={i}
+                          className="flex items-center justify-between p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <span className="font-medium font-mono text-slate-900 dark:text-white">
+                              {c.feature}
+                            </span>
+                            <span className="text-slate-400 ml-2 font-mono text-[11px]">
+                              (Val: {Number.isFinite(c.value) ? Number(c.value).toFixed(3) : c.value})
+                            </span>
+                          </div>
+                          <span
+                            className={`font-mono font-semibold shrink-0 tabular-nums ${
+                              c.direction === 'ADHD'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {c.impact >= 0 ? `+${c.impact.toFixed(4)}` : c.impact.toFixed(4)}
+                          </span>
                         </div>
-                        <span className={`font-mono font-semibold ${
-                          c.direction === 'ADHD' ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
-                        }`}>
-                          {c.direction === 'ADHD' ? `+${c.impact}` : `${c.impact}`}
-                        </span>
+                      ))
+                    ) : (
+                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 text-slate-500">
+                        {modelInference.explanationNote ||
+                          'No SHAP contributions available for this model.'}
                       </div>
-                    ))}
+                    )}
                   </div>
                 </>
+              ) : session.compatibilityReport && !session.compatibilityReport.compatible ? (
+                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                  <div className="font-mono font-bold uppercase">
+                    Unsupported Prediction Blocked — Incompatible Recording (
+                    {session.compatibilityReport.present_feature_count}/
+                    {session.compatibilityReport.required_feature_count} features)
+                  </div>
+                  <ul className="list-disc pl-4 space-y-1">
+                    {session.compatibilityReport.blocking_reasons.map((r, i) => (
+                      <li key={i}>{r}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : session.inferenceError ? (
+                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                  <div className="font-mono font-bold uppercase">
+                    ML Inference Unavailable — No Prediction Fabricated
+                  </div>
+                  <p>{session.inferenceError}</p>
+                </div>
               ) : (
                 <div className="text-xs text-slate-400">No ML inference recorded for this session.</div>
               )}

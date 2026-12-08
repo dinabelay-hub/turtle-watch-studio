@@ -1,7 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { AssessmentSession, GazePoint, InterruptionEvent } from '../types';
 import { extractFeaturesFromGaze, calculateSQI } from '../services/featureExtractor';
-import { runInference } from '../services/mlModel';
 import { api } from '../services/api';
 import {
   Radio,
@@ -30,9 +29,12 @@ import { TurtleWatchLogo } from './TurtleWatchLogo';
 
 interface RealEyeIntegrationProps {
   onSessionRegistered: (session: AssessmentSession) => void;
+  researchCollectionEnabled: boolean;
 }
 
-export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessionRegistered }) => {
+export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessionRegistered, researchCollectionEnabled }) => {
+  const [pendingImport, setPendingImport] = useState<AssessmentSession | null>(null);
+  const [importStatus, setImportStatus] = useState('');
   const [activeSubTab, setActiveSubTab] = useState<'hardware' | 'csv-importer' | 'api-connect'>('hardware');
 
   // RealEye CSV Import State
@@ -45,6 +47,7 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
     sqiScore: number;
     predictedClass: string;
     dwellSd: number;
+    inferenceError?: string;
   } | null>(null);
 
   // Visualization toggles for the imported RealEye gaze
@@ -259,8 +262,10 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
   }, [importedGazePoints, showHeatmap, showScanpath]);
 
   // RealEye CSV / TSV Parsing Engine
-  const parseRealEyeData = async (rawText: string, filename: string) => {
+  const parseRealEyeData = async (rawText: string, filename: string, isSample = false) => {
     setIsProcessing(true);
+    setPendingImport(null);
+    setImportStatus('');
     try {
       const lines = rawText.split('\n').filter(l => l.trim().length > 0);
       if (lines.length < 2) throw new Error('File has no data rows');
@@ -327,7 +332,8 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
 
       const interruptions: InterruptionEvent[] = [];
       const extractedFeatures = extractFeaturesFromGaze(points, interruptions, durationSec);
-      const modelInference = runInference(extractedFeatures, 12, 'Random Forest (Combined, Age-Adjusted)');
+
+      const inferenceError = 'RealEye imports do not establish compatibility with the fitted BALLADEER protocol.';
 
       setImportedFilename(filename);
       setImportedGazePoints(points);
@@ -335,18 +341,19 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
         totalSamples: points.length,
         validSamples: validCount,
         sqiScore: sqi.score,
-        predictedClass: modelInference.predictedClass,
+        predictedClass: 'Unavailable',
         dwellSd: extractedFeatures.et_dwell_sd_s,
+        inferenceError,
       });
 
-      // Automatically register the session to persistent research store
       const newSession: AssessmentSession = {
         id: `REALEYE-${Date.now().toString(36).toUpperCase()}`,
-        participantId: `PT-RE-${Math.floor(1000 + Math.random() * 9000)}`,
-        participantAge: 12,
+        participantId: '',
+        participantAge: 0,
         participantGender: 'M',
         clinicalGroup: 'Unknown',
         status: 'COMPLETED',
+        taskProtocol: 'video-testbed',
         videoId: 'HNXxJIhVALI',
         videoTitle: 'RealEye Supervisor Verified Eye Tracking',
         createdAt: new Date().toISOString(),
@@ -357,7 +364,8 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
         longestGapSeconds: 1.2,
         sqi,
         extractedFeatures,
-        modelInference,
+        evidenceCategory: 'incompatible_blocked',
+        inferenceError,
         interruptions,
         gazePointsSummary: points.slice(-180).map(p => ({
           t: p.t,
@@ -367,10 +375,34 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
         })),
       };
 
-      await api.saveSession(newSession);
-      onSessionRegistered(newSession);
+      if (!isSample && researchCollectionEnabled) setPendingImport(newSession);
     } catch (err: any) {
-      alert(`RealEye File Parsing Error: ${err.message}`);
+      setApiError(`RealEye File Parsing Error: ${err.message}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleSaveImport = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!pendingImport || isProcessing) return;
+    const fields = new FormData(event.currentTarget);
+    const participantId = String(fields.get('participantId')).trim();
+    const participantAge = Number(fields.get('participantAge'));
+    setIsProcessing(true);
+    setImportStatus('');
+    try {
+      const saved = await api.saveSession({
+        ...pendingImport,
+        participantId,
+        participantAge,
+        participantGender: fields.get('participantGender') === 'F' ? 'F' : 'M',
+      }, fields.get('consentAcknowledged') === 'on');
+      setPendingImport(null);
+      setImportStatus('Consented import saved.');
+      onSessionRegistered(saved);
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : 'Unable to save the import.');
     } finally {
       setIsProcessing(false);
     }
@@ -405,7 +437,7 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
       const v = Math.random() > 0.08 ? 1 : 0;
       sampleRows.push(`${t},${x},${y},${d},${v}`);
     }
-    parseRealEyeData(sampleRows.join('\n'), 'realeye_study_sample_gaze.csv');
+    parseRealEyeData(sampleRows.join('\n'), 'realeye_study_sample_gaze.csv', true);
   };
 
   const handleVerifyRealEyeApi = async () => {
@@ -562,6 +594,7 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
                 <input
                   type="file"
                   accept=".csv,.tsv,.txt"
+                  disabled={!researchCollectionEnabled}
                   onChange={handleFileUpload}
                   className="hidden"
                 />
@@ -579,9 +612,21 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
                     </span>
                   </div>
                   <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                    AUTOMATICALLY REGISTERED IN PATIENT DATABASE
+                    ASSESSMENT PREVIEW
                   </span>
                 </div>
+                {pendingImport && (
+                  <form onSubmit={handleSaveImport} className="space-y-3 text-xs">
+                    <div className="flex flex-wrap gap-3">
+                      <label>Patient ID <input className="rounded border px-2 py-1 dark:bg-slate-900" name="participantId" required /></label>
+                      <label>Age <input className="rounded border px-2 py-1 dark:bg-slate-900" type="number" name="participantAge" min="1" max="120" required /></label>
+                      <label>Gender <select className="rounded border px-2 py-1 dark:bg-slate-900" name="participantGender"><option value="M">Male</option><option value="F">Female</option></select></label>
+                    </div>
+                    <label className="flex gap-2"><input type="checkbox" name="consentAcknowledged" required />The study team verified consent for this participant and recording.</label>
+                    <button type="submit" disabled={isProcessing} className="rounded-lg bg-emerald-700 px-3 py-2 text-white">Save Consented Import</button>
+                  </form>
+                )}
+                {importStatus && <p role="status" className="text-xs">{importStatus}</p>}
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                   <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-emerald-100 dark:border-emerald-900">
@@ -612,6 +657,15 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
                     </div>
                   </div>
                 </div>
+
+                {importSummary.inferenceError && (
+                  <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                    <span>
+                      <strong>ML Service Unavailable:</strong> {importSummary.inferenceError}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -848,6 +902,15 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
       {/* SUBTAB 3: TURTLE-WATCH WEARABLE HARDWARE COMPANION */}
       {activeSubTab === 'hardware' && (
         <div className="space-y-6">
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
+              EVIDENCE CATEGORY 4 · SIMULATED WEARABLE MEASUREMENTS (ENPR 402 HARDWARE PREVIEW)
+            </span>
+            <span className="text-amber-800/90 dark:text-amber-300/90">
+              Live IMU and PPG traces below are synthetic hardware-preview waveforms and are not fed into the deployed BALLADEER ML models.
+            </span>
+          </div>
+
           {/* 3-Panel Engineering Specification Grid mirroring the Turtle-Watch Engineering Figure */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Panel 1: Component Stack */}
@@ -929,14 +992,6 @@ export const RealEyeIntegration: React.FC<RealEyeIntegrationProps> = ({ onSessio
                   </p>
                 </div>
 
-                <a
-                  href="/assets/aistudio/Turtle_Watch_Engineering_Figure_Revised__1__bc471e62.pdf"
-                  download="Turtle_Watch_Engineering_Figure.pdf"
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1E3E29] dark:text-white bg-[#F6F8F6] dark:bg-[#0A120E] hover:bg-[#EBF2EC] dark:hover:bg-[#172A20] border border-[#DCE5DE] dark:border-[#21382B] rounded-lg transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#3F7D35] dark:text-[#34D399]" />
-                  <span>Download Engineering Figure (PDF)</span>
-                </a>
               </div>
             </div>
           </div>

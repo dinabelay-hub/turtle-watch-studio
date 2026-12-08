@@ -4,6 +4,7 @@ import {
   InterruptionEvent,
   SignalQualityIndex,
   BehavioralTaskMetrics,
+  SlacklineEventRecord,
 } from '../types';
 import { calculateSQI } from '../services/featureExtractor';
 import {
@@ -35,6 +36,8 @@ interface AttentionSlacklineTaskProps {
     validGazeSeconds: number;
     sqi: SignalQualityIndex;
     behavioralMetrics: BehavioralTaskMetrics;
+    nominalDurationSeconds?: number;
+    abbreviatedDemo?: boolean;
   }) => void;
   onAbort: () => void;
   batteryStage?: {
@@ -137,19 +140,24 @@ function playTone(freq: number, ms: number) {
 
 interface TrialSpec {
   index: number;
+  level: 1 | 6 | 11;
   flag: FlagDesign;
   isMatch: boolean;
 }
 
+const SLACKLINE_LEVELS: Array<1 | 6 | 11> = [1, 6, 11];
+
 function buildTrialSequence(count: number, target: FlagDesign): TrialSpec[] {
   const distractors = FLAG_CATALOG.filter(f => f.id !== target.id);
   const seq: TrialSpec[] = [];
+  const perLevel = Math.max(1, Math.ceil(count / SLACKLINE_LEVELS.length));
   for (let i = 0; i < count; i++) {
+    const level = SLACKLINE_LEVELS[Math.min(SLACKLINE_LEVELS.length - 1, Math.floor(i / perLevel))];
     const isMatch = Math.random() < 0.4;
     const flag = isMatch
       ? target
       : distractors[Math.floor(Math.random() * distractors.length)];
-    seq.push({ index: i, flag, isMatch });
+    seq.push({ index: i, level, flag, isMatch });
   }
   return seq;
 }
@@ -196,6 +204,8 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
   const commissionsRef = useRef<number>(0);
   const omissionsRef = useRef<number>(0);
   const rtsRef = useRef<number[]>([]);
+  const slacklineEventsRef = useRef<SlacklineEventRecord[]>([]);
+  const latestOnTargetRoiRef = useRef<boolean>(false);
   const trialStartMsRef = useRef<number>(Date.now());
   const respondedRef = useRef<boolean>(false);
   const gazeHistoryRef = useRef<GazePoint[]>([]);
@@ -272,28 +282,33 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
       const maxGap = longestGapRef.current;
       const gaps = [...interruptionsRef.current];
       const history = [...gazeHistoryRef.current];
-      const sqi = calculateSQI(dur, validSec, maxGap, gaps);
+      const nominalDurationSeconds = trials.length * 2;
+      const sqi = calculateSQI(dur, validSec, maxGap, gaps, nominalDurationSeconds);
 
       const hits = hitsRef.current;
       const commissions = commissionsRef.current;
       const omissions = omissionsRef.current;
       const rts = rtsRef.current;
 
+      // Never fabricate fallback RT or focus values when unmeasured
       const rtMeanMs =
-        rts.length > 0 ? rts.reduce((a, b) => a + b, 0) / rts.length : 540;
-      const rtVar =
-        rts.length > 1
-          ? rts.reduce((acc, r) => acc + Math.pow(r - rtMeanMs, 2), 0) / (rts.length - 1)
-          : 6400;
-      const rtSdMs = Math.sqrt(rtVar);
+        rts.length > 0 ? rts.reduce((a, b) => a + b, 0) / rts.length : undefined;
+      const rtSdMs =
+        rts.length > 1 && rtMeanMs !== undefined
+          ? Math.sqrt(
+              rts.reduce((acc, r) => acc + Math.pow(r - rtMeanMs, 2), 0) / (rts.length - 1)
+            )
+          : undefined;
 
       const validCount = validGazeSampleCountRef.current;
       const onFlagCount = onTargetRoiSampleCountRef.current;
-      const focusRatio = validCount > 0 ? onFlagCount / validCount : 0.72;
+      const focusRatio = validCount > 0 ? onFlagCount / validCount : undefined;
 
       const totalEval = Math.max(1, completedTrialsCount);
       const correctTrials = Math.max(0, totalEval - commissions - omissions);
       const accuracyPct = Number(((correctTrials / totalEval) * 100).toFixed(1));
+      const events = [...slacklineEventsRef.current];
+      const levelsPresent = Array.from(new Set(events.map(e => e.level))).sort((a, b) => a - b);
 
       const behavioralMetrics: BehavioralTaskMetrics = {
         taskType: 'attention-slackline',
@@ -303,9 +318,12 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
         accuracyPct,
         trialsCompleted: completedTrialsCount,
         totalTrials: trials.length,
-        rtMeanMs: Math.round(rtMeanMs),
-        rtSdMs: Math.round(rtSdMs),
-        focusRatio: Number(focusRatio.toFixed(3)),
+        rtMeanMs: rtMeanMs !== undefined ? Math.round(rtMeanMs) : undefined,
+        rtSdMs: rtSdMs !== undefined ? Math.round(rtSdMs) : undefined,
+        focusRatio: focusRatio !== undefined ? Number(focusRatio.toFixed(3)) : undefined,
+        slacklineLevelsPresent: levelsPresent,
+        slacklineEvents: events,
+        abbreviatedDemo: preset === 'demo',
       };
 
       onFinishSession({
@@ -315,28 +333,70 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
         validGazeSeconds: validSec,
         sqi,
         behavioralMetrics,
+        nominalDurationSeconds,
+        abbreviatedDemo: preset === 'demo',
       });
     },
-    [trials.length, onFinishSession]
+    [trials.length, onFinishSession, preset]
   );
 
-  // Trigger user MATCH response (Spacebar or button click)
+  // Trigger user MATCH response (Spacebar or button click) — also logs canonical duplicated presses
   const handleMatchResponse = useCallback(() => {
-    if (phase !== 'RUNNING' || respondedRef.current) return;
+    if (phase !== 'RUNNING') return;
     const currentTrial = trials[trialIndex];
     if (!currentTrial) return;
 
+    const now = Date.now();
+    const rtMs = Math.max(50, Math.min(2000, now - trialStartMsRef.current));
+    const rtSec = Number((rtMs / 1000).toFixed(4));
+    const generalTimeSec = Number(((now - taskStartMsRef.current) / 1000).toFixed(4));
+    const focusAtPress = latestOnTargetRoiRef.current;
+
+    if (respondedRef.current) {
+      // Canonical BALLADEER duplicated press event (beh_sl_*_duplicates)
+      slacklineEventsRef.current.push({
+        level: currentTrial.level,
+        reacted: true,
+        correct: currentTrial.isMatch,
+        duplicated: true,
+        rt: rtSec,
+        flags: currentTrial.isMatch ? [1] : [-1],
+        focus: focusAtPress,
+        time: generalTimeSec,
+      });
+      return;
+    }
+
     respondedRef.current = true;
     setRespondedThisTrial(true);
-    const rt = Date.now() - trialStartMsRef.current;
 
     if (currentTrial.isMatch) {
       hitsRef.current += 1;
-      rtsRef.current.push(Math.max(150, Math.min(2000, rt)));
+      rtsRef.current.push(rtMs);
+      slacklineEventsRef.current.push({
+        level: currentTrial.level,
+        reacted: true,
+        correct: true,
+        duplicated: false,
+        rt: rtSec,
+        flags: [1],
+        focus: focusAtPress,
+        time: generalTimeSec,
+      });
       setLastFeedback('HIT');
       if (!isMuted) playTone(780, 90);
     } else {
       commissionsRef.current += 1;
+      slacklineEventsRef.current.push({
+        level: currentTrial.level,
+        reacted: true,
+        correct: false,
+        duplicated: false,
+        rt: rtSec,
+        flags: [2],
+        focus: focusAtPress,
+        time: generalTimeSec,
+      });
       setLastFeedback('COMMISSION');
       if (!isMuted) playTone(260, 120);
     }
@@ -364,7 +424,7 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
     finalizeSessionRef.current = finalizeSession;
   }, [finalizeSession]);
 
-  // Exact 2.0-second trial pacing (matches BALLADEER Attention Slackline)
+  // Exact 2.0-second trial pacing across BALLADEER Levels 1, 6, 11
   useEffect(() => {
     if (phase !== 'RUNNING') return;
     trialStartMsRef.current = Date.now();
@@ -378,6 +438,16 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
     const timer = setTimeout(() => {
       if (currentTrial && currentTrial.isMatch && !respondedRef.current) {
         omissionsRef.current += 1;
+        slacklineEventsRef.current.push({
+          level: currentTrial.level,
+          reacted: false,
+          correct: false,
+          duplicated: false,
+          rt: null,
+          flags: [1],
+          focus: latestOnTargetRoiRef.current,
+          time: Number(((Date.now() - taskStartMsRef.current) / 1000).toFixed(4)),
+        });
         setDisplayCounts({
           hits: hitsRef.current,
           commissions: commissionsRef.current,
@@ -478,6 +548,7 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
     }
 
     if (currentGaze.valid) {
+      latestOnTargetRoiRef.current = onTargetRoi;
       validGazeSampleCountRef.current += 1;
       if (onTargetRoi) {
         onTargetRoiSampleCountRef.current += 1;
@@ -493,7 +564,7 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
 
     const history = gazeHistoryRef.current;
     history.push(pt);
-    if (history.length > 6000) {
+    if (history.length > 25000) {
       history.shift();
     }
   }, [currentGaze, phase, isSimulated]);
@@ -553,6 +624,8 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
     commissionsRef.current = 0;
     omissionsRef.current = 0;
     rtsRef.current = [];
+    slacklineEventsRef.current = [];
+    latestOnTargetRoiRef.current = false;
     gazeHistoryRef.current = [];
     validGazeSecondsRef.current = 0;
     interruptionsRef.current = [];
@@ -614,7 +687,7 @@ export const AttentionSlacklineTask: React.FC<AttentionSlacklineTaskProps> = ({
           <span className="text-slate-600">|</span>
           <span className="flex items-center gap-1 text-cyan-300 tabular-nums">
             <Activity className="w-3.5 h-3.5" />
-            Trial {Math.min(trialIndex + 1, trials.length)}/{trials.length}
+            L{activeTrial?.level ?? 1} · Trial {Math.min(trialIndex + 1, trials.length)}/{trials.length}
           </span>
           <span className="text-slate-600 hidden md:inline">|</span>
           <span className="text-emerald-300 hidden md:inline tabular-nums">

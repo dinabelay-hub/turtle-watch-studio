@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!requirements.txt
+!app.py
+!service.py
+!stage4_pipeline.py
+!feature_extraction.py
+!model_components.py
+!start.sh
+!fetch_artifacts.py
+!verify_artifacts.py
+!model_checksums.json
+!deployment_artifact_checksums.json
