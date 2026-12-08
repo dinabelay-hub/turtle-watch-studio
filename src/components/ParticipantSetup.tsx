@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { ActiveUserProfile, AssessmentSession, SessionStatus, TaskProtocol, UserRole } from '../types';
+import { WearableConnections } from './HardwareStudio';
+import { WearableController } from '../services/wearable';
 import { TurtleWatchLogo } from './TurtleWatchLogo';
 import { api } from '../services/api';
 import {
@@ -38,7 +40,9 @@ interface ParticipantSetupProps {
     isGuestMode: boolean;
     consentAcknowledged: boolean;
     notes?: string;
+    useWearable: boolean;
   }) => void;
+  wearable: WearableController;
   isSimulated: boolean;
   onToggleSimulated: (sim: boolean) => void;
   activeUser: ActiveUserProfile;
@@ -72,6 +76,7 @@ const LIFECYCLE_STEPS: Array<{ state: SessionStatus; label: string }> = [
 
 export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
   onStart,
+  wearable,
   isSimulated,
   onToggleSimulated,
   activeUser,
@@ -174,6 +179,27 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
     }
   };
 
+  const [hardwarePrompt, setHardwarePrompt] = useState(false);
+  const startIntake = (useWearable: boolean) => {
+    setHardwarePrompt(false);
+    const patientId = isGuestMode
+      ? `GUEST-${Math.floor(1000 + Math.random() * 9000)}`
+      : trackedPatientId ?? (participantId.trim() || generateAnonymousPatientId());
+    onStart({
+      participantId: patientId,
+      participantAge,
+      participantGender,
+      clinicalGroup: isParticipantMode || isGuestMode ? 'Unknown' : clinicalGroup,
+      taskProtocol,
+      videoId: taskProtocol === 'video-testbed' ? videoId.trim() || 'HNXxJIhVALI' : taskProtocol,
+      videoTitle,
+      isSimulated,
+      isGuestMode,
+      consentAcknowledged: !isGuestMode && consentAcknowledged,
+      notes,
+      useWearable,
+    });
+  };
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (checkingConsent) return;
@@ -192,19 +218,8 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
         setCheckingConsent(false);
       }
     }
-    onStart({
-      participantId: patientId,
-      participantAge,
-      participantGender,
-      clinicalGroup: isParticipantMode || isGuestMode ? 'Unknown' : clinicalGroup,
-      taskProtocol,
-      videoId: taskProtocol === 'video-testbed' ? videoId.trim() || 'HNXxJIhVALI' : taskProtocol,
-      videoTitle,
-      isSimulated,
-      isGuestMode,
-      consentAcknowledged: !isGuestMode && consentAcknowledged,
-      notes,
-    });
+    if (wearable.virtualReady) startIntake(true);
+    else setHardwarePrompt(true);
   };
 
   const activeLifecycleIndex = Math.max(
@@ -651,6 +666,23 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
             </div>
           </div>
 
+          <section className="space-y-3 border-t border-[#DCE5DE] dark:border-[#21382B] pt-5">
+            <h3 className="text-lg font-bold text-[#1E3E29] dark:text-emerald-200 flex gap-2 items-center"><Cpu className="w-5 h-5"/>4. Turtle-Watch Hardware (optional)</h3>
+            <WearableConnections wearable={wearable} compact />
+            <p className="text-sm text-[#53685B] dark:text-slate-300">Connected virtual wearable records automatically when the first attention task begins. {isGuestMode ? 'Guest recordings are temporary and never saved.' : 'A completed tracked assessment saves its wearable recording.'} Synthetic readings are not used by the ML models.</p>
+          </section>
+          {hardwarePrompt && <div className="fixed inset-0 z-[75] bg-[#0A120E]/75 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Hardware connection check">
+            <div className="max-w-2xl w-full max-h-[90vh] overflow-auto rounded-2xl bg-white dark:bg-[#101D16] p-6 space-y-4">
+              <h2 className="text-xl font-bold">{wearable.virtualReady ? 'Virtual wearable ready' : 'Virtual wearable is not connected'}</h2>
+              <p className="text-sm text-slate-500 dark:text-slate-300">Connect the simulator to record synthetic wearable measurements, or continue with gaze and attention tasks only. Physical Bluetooth is optional and does not provide sensor data yet.</p>
+              <WearableConnections wearable={wearable} />
+              <div className="flex flex-wrap gap-2 justify-end">
+                <button type="button" onClick={() => setHardwarePrompt(false)} className="px-4 py-2 rounded-xl border border-[#DCE5DE] dark:border-[#42614b]">Back</button>
+                <button type="button" onClick={() => startIntake(false)} className="px-4 py-2 rounded-xl border border-[#DCE5DE] dark:border-[#42614b]">Continue without hardware</button>
+                <button type="button" disabled={!wearable.virtualReady} onClick={() => startIntake(true)} className="px-4 py-2 bg-[#3F7D35] text-white rounded-xl disabled:opacity-40">Continue with virtual wearable</button>
+              </div>
+            </div>
+          </div>}
           {/* Research Prototype Notice */}
           <div className="p-4 bg-[#F6F8F6] dark:bg-[#0A120E] rounded-xl border border-[#DCE5DE] dark:border-[#21382B] text-xs sm:text-sm text-[#53685B] dark:text-slate-400 flex items-start gap-3">
             <ShieldCheck className="w-5 h-5 text-[#1E3E29] dark:text-[#2EB872] shrink-0 mt-0.5" />

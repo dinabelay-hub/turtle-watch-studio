@@ -1,398 +1,101 @@
-import React, { useState, useEffect, useRef } from 'react';
-import {
-  Cpu,
-  Activity,
-  Bluetooth,
-  Battery,
-  AlertCircle,
-  Play,
-  Square,
-  RefreshCw,
-  Sliders,
-  CheckCircle,
-  Radio,
-} from 'lucide-react';
+import React,{useEffect,useState} from 'react';
+import {Activity,Bluetooth,Cpu,Database,RefreshCw,Download,Settings2,Watch} from 'lucide-react';
+import {getWearableRecords,SavedWearable,WearableController,wearableCsv} from '../services/wearable';
+import {WearableResults} from './WearableResults';
 
-export const HardwareStudio: React.FC = () => {
-  const [fsmState, setFsmState] = useState<'OFF' | 'IDLE' | 'CONNECTING' | 'READY_CONNECTED' | 'RECORDING' | 'RECONNECTING'>('READY_CONNECTED');
-  const [isStreaming, setIsStreaming] = useState<boolean>(true);
-  const [bleConnected, setBleConnected] = useState<boolean>(true);
-  const [batteryVoltage, setBatteryVoltage] = useState<number>(3.84);
-  const [heartRateBpm, setHeartRateBpm] = useState<number>(84);
-  const [movementIntensity, setMovementIntensity] = useState<number>(35); // 0-100%
-
-  // Waveform canvas references
-  const imuCanvasRef = useRef<HTMLCanvasElement>(null);
-  const ppgCanvasRef = useRef<HTMLCanvasElement>(null);
-
-  // Time-series buffers
-  const imuBufferRef = useRef<Array<{ ax: number; ay: number; az: number }>>([]);
-  const ppgBufferRef = useRef<number[]>([]);
-  const phaseRef = useRef<number>(0);
-
-  // Live streaming simulation (50 Hz IMU, 100 Hz PPG per Table 4.18)
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (isStreaming && fsmState === 'RECORDING') {
-      interval = setInterval(() => {
-        phaseRef.current += 0.1;
-        const p = phaseRef.current;
-
-        // Generate synthetic wrist actigraphy with motor tremors/fidgeting
-        const fidgetMultiplier = movementIntensity / 40;
-        const ax = Math.sin(p * 1.8) * 0.4 * fidgetMultiplier + (Math.random() - 0.5) * 0.15;
-        const ay = Math.cos(p * 1.2) * 0.6 * fidgetMultiplier + (Math.random() - 0.5) * 0.15;
-        const az = 1.0 + Math.sin(p * 0.8) * 0.25 * fidgetMultiplier + (Math.random() - 0.5) * 0.1;
-
-        imuBufferRef.current.push({ ax, ay, az });
-        if (imuBufferRef.current.length > 150) imuBufferRef.current.shift();
-
-        // Generate synthetic PPG arterial pulse wave (dicrotic notch)
-        const bpmFreq = (heartRateBpm / 60) * Math.PI * 2;
-        const t = (Date.now() / 1000) * bpmFreq;
-        const rawPulse = Math.sin(t) * 0.7 + Math.sin(t * 2 + 1.2) * 0.35 + Math.sin(t * 3) * 0.1;
-        const noise = (Math.random() - 0.5) * 0.08 * fidgetMultiplier;
-        ppgBufferRef.current.push(rawPulse + noise);
-        if (ppgBufferRef.current.length > 200) ppgBufferRef.current.shift();
-
-        // Render Waveforms
-        drawWaveforms();
-      }, 30);
-    } else {
-      drawWaveforms();
-    }
-    return () => clearInterval(interval);
-  }, [isStreaming, fsmState, movementIntensity, heartRateBpm]);
-
-  const drawWaveforms = () => {
-    // 1. Draw IMU Canvas
-    const imuCanvas = imuCanvasRef.current;
-    if (imuCanvas) {
-      const ctx = imuCanvas.getContext('2d');
-      if (ctx) {
-        const w = imuCanvas.width;
-        const h = imuCanvas.height;
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, 0, w, h);
-
-        // Center line
-        ctx.strokeStyle = '#334155';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, h / 2);
-        ctx.lineTo(w, h / 2);
-        ctx.stroke();
-
-        const data = imuBufferRef.current;
-        if (data.length > 1) {
-          const step = w / 150;
-
-          // Ax (Red)
-          ctx.strokeStyle = '#EF4444';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          data.forEach((d, i) => {
-            const x = i * step;
-            const y = h / 2 - d.ax * 35;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          });
-          ctx.stroke();
-
-          // Ay (Green)
-          ctx.strokeStyle = '#10B981';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          data.forEach((d, i) => {
-            const x = i * step;
-            const y = h / 2 - d.ay * 35;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          });
-          ctx.stroke();
-
-          // Az (Cyan)
-          ctx.strokeStyle = '#06B6D4';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          data.forEach((d, i) => {
-            const x = i * step;
-            const y = h / 2 - (d.az - 1.0) * 35;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          });
-          ctx.stroke();
-        }
-      }
-    }
-
-    // 2. Draw PPG Canvas
-    const ppgCanvas = ppgCanvasRef.current;
-    if (ppgCanvas) {
-      const ctx = ppgCanvas.getContext('2d');
-      if (ctx) {
-        const w = ppgCanvas.width;
-        const h = ppgCanvas.height;
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, 0, w, h);
-
-        // Center line
-        ctx.strokeStyle = '#334155';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, h / 2);
-        ctx.lineTo(w, h / 2);
-        ctx.stroke();
-
-        const ppgData = ppgBufferRef.current;
-        if (ppgData.length > 1) {
-          const step = w / 200;
-          ctx.strokeStyle = '#F43F5E';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ppgData.forEach((val, i) => {
-            const x = i * step;
-            const y = h / 2 - val * 45;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          });
-          ctx.stroke();
-        }
-      }
-    }
-  };
-
-  const requestWebBluetooth = async () => {
-    const nav = navigator as any;
-    if (!nav.bluetooth) {
-      alert('Web Bluetooth API is not available in this browser. Running live interactive simulator instead.');
-      return;
-    }
-    try {
-      setFsmState('CONNECTING');
-      const device = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: ['battery_service', 'heart_rate'],
-      });
-      setBleConnected(true);
-      setFsmState('READY_CONNECTED');
-    } catch (err: any) {
-      console.warn('Bluetooth request cancelled or failed:', err);
-      setFsmState('READY_CONNECTED');
-    }
-  };
-
-  return (
-    <div className="w-full max-w-7xl mx-auto space-y-8">
-      {/* Page Title */}
-      <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Turtle-Watch Wearable Hardware Subsystem
-          </h1>
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1">
-            <span>Chapter 4.4 Hardware Architecture</span>
-            <span aria-hidden="true">·</span>
-            <span>Adafruit CPX (ATSAMD21)</span>
-            <span aria-hidden="true">·</span>
-            <span>LSM6DSOX 6-Axis IMU</span>
-            <span aria-hidden="true">·</span>
-            <span>MAX30102 Optical PPG</span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            onClick={requestWebBluetooth}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors shadow-sm"
-          >
-            <Bluetooth className="w-4 h-4" />
-            <span>Connect Web Bluetooth</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Hardware Telemetry & Real-Time Waveform Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: State Machine & Specifications */}
-        <div className="space-y-6">
-          {/* FSM Controller Card (Figure 4.14) */}
-          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
-                Operating FSM State (Figure 4.14)
-              </span>
-              <span className="text-xs font-mono font-bold text-cyan-600 dark:text-cyan-400">
-                {fsmState}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {(['OFF', 'IDLE', 'CONNECTING', 'READY_CONNECTED', 'RECORDING', 'RECONNECTING'] as const).map(st => (
-                <button
-                  key={st}
-                  onClick={() => setFsmState(st)}
-                  className={`px-2.5 py-1 text-[11px] font-mono rounded-md border transition-colors ${
-                    fsmState === st
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold border-transparent shadow-xs'
-                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:text-slate-900'
-                  }`}
-                >
-                  {st}
-                </button>
-              ))}
-            </div>
-
-            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
-              <div className="flex justify-between items-center">
-                <span>BLE Wireless Link:</span>
-                <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                  {bleConnected ? 'CONNECTED (Solid Blue)' : 'DISCONNECTED'}
-                </span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span>Battery Level:</span>
-                <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                  {batteryVoltage.toFixed(2)} V (3.7V 500mAh LiPo)
-                </span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span>Payload Rate:</span>
-                <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                  ~1.2 kB/s (Table 4.18)
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Component Specifications (Table 4.17) */}
-          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-            <h3 className="text-xs uppercase font-mono tracking-wider text-slate-400 border-b border-slate-100 dark:border-slate-800 pb-2">
-              BOM Component Stack (Table 4.17)
-            </h3>
-            <div className="space-y-2.5 text-xs">
-              <div className="flex justify-between">
-                <div>
-                  <strong className="block text-slate-900 dark:text-white">CPX ATSAMD21</strong>
-                  <span className="text-[11px] text-slate-500">48 MHz Arm Cortex-M0+</span>
-                </div>
-                <span className="font-mono text-slate-500">150 AED</span>
-              </div>
-              <div className="flex justify-between">
-                <div>
-                  <strong className="block text-slate-900 dark:text-white">LSM6DSOX 6-Axis IMU</strong>
-                  <span className="text-[11px] text-slate-500">±16g Accel, ±2000 dps Gyro (I²C 0x6A)</span>
-                </div>
-                <span className="font-mono text-slate-500">250 AED</span>
-              </div>
-              <div className="flex justify-between">
-                <div>
-                  <strong className="block text-slate-900 dark:text-white">MAX30102 PPG</strong>
-                  <span className="text-[11px] text-slate-500">Red (660nm) & IR (880nm), 18-bit ADC</span>
-                </div>
-                <span className="font-mono text-slate-500">50 AED</span>
-              </div>
-              <div className="flex justify-between">
-                <div>
-                  <strong className="block text-slate-900 dark:text-white">Bluefruit LE SPI Friend</strong>
-                  <span className="text-[11px] text-slate-500">nRF51822 BLE Module</span>
-                </div>
-                <span className="font-mono text-slate-500">150 AED</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right 2 Columns: Live Sensors Telemetry Waveforms */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Actigraphy / Accelerometer Waveform (50 Hz) */}
-          <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Wrist Actigraphy: LSM6DSOX 3-Axis Acceleration (50 Hz)
-                </h3>
-                <div className="flex items-center gap-3 text-xs font-mono mt-1">
-                  <span className="text-red-500 font-semibold">● Ax (Pitch)</span>
-                  <span className="text-emerald-500 font-semibold">● Ay (Roll)</span>
-                  <span className="text-cyan-500 font-semibold">● Az (Yaw/Gravity)</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-slate-500">Fidgeting:</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={movementIntensity}
-                  onChange={e => setMovementIntensity(Number(e.target.value))}
-                  className="w-24 accent-cyan-600"
-                />
-              </div>
-            </div>
-
-            <div className="w-full h-36 bg-slate-900 rounded-xl overflow-hidden border border-slate-800 relative">
-              <canvas
-                ref={imuCanvasRef}
-                width={700}
-                height={144}
-                className="w-full h-full"
-              />
-            </div>
-          </div>
-
-          {/* Photoplethysmography (PPG) Waveform (100 Hz) */}
-          <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Physiological Sensing: MAX30102 PPG Optical Pulse Waveform (100 Hz)
-                </h3>
-                <div className="flex items-center gap-3 text-xs font-mono mt-1 text-slate-500">
-                  <span className="text-rose-500 font-semibold">● Infrared Absorption (880nm)</span>
-                  <span>·</span>
-                  <span className="text-slate-700 dark:text-slate-300 font-bold">
-                    Estimated PR: {heartRateBpm} BPM
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-slate-500">Pulse Rate:</span>
-                <input
-                  type="range"
-                  min="60"
-                  max="120"
-                  value={heartRateBpm}
-                  onChange={e => setHeartRateBpm(Number(e.target.value))}
-                  className="w-24 accent-rose-600"
-                />
-              </div>
-            </div>
-
-            <div className="w-full h-36 bg-slate-900 rounded-xl overflow-hidden border border-slate-800 relative">
-              <canvas
-                ref={ppgCanvasRef}
-                width={700}
-                height={144}
-                className="w-full h-full"
-              />
-            </div>
-          </div>
-
-          {/* Temporal Alignment & Synchronization (Section 2.4 & RQ3) */}
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs space-y-2">
-            <div className="flex items-center gap-2 text-slate-900 dark:text-white font-semibold">
-              <Radio className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-              <span>Multi-Modal Temporal Synchronization (Research Question RQ3)</span>
-            </div>
-            <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
-              Eye-tracking coordinates arrive at ~30 Hz, IMU samples at 50 Hz, and PPG frames at 100 Hz. Synchronization packets embed high-resolution microsecond timestamps to align visual stimulus events with motor restlessness and pulse rate variability intervals.
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+const panel='rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] bg-white dark:bg-[#101D16] p-5 space-y-3';
+const button='rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed';
+const green=button+' bg-[#3F7D35] hover:bg-[#295723] text-white';
+const outline=button+' border border-[#DCE5DE] dark:border-[#42614b] hover:bg-[#F6F8F6] dark:hover:bg-[#172A20]';
+const pill=(ok:boolean)=>'rounded-full px-3 py-1 text-xs font-semibold '+(ok?'bg-emerald-100 text-emerald-900':'bg-amber-100 text-amber-900');
+export function WearableConnections({wearable:w,compact=false}:{wearable:WearableController;compact?:boolean}){
+ const connected=w.ble.state==='connected';
+ const virtualDisconnect=w.virtualReady||w.status.state==='RECONNECTING';
+ return <div className={'grid gap-3 '+(compact?'sm:grid-cols-2':'md:grid-cols-2')}>
+  <section className={panel}>
+   <div className="flex items-center justify-between gap-3 flex-wrap"><h3 className="font-bold flex items-center gap-2"><Bluetooth className="text-blue-500 w-5 h-5"/>Physical Bluetooth</h3><span className={pill(connected)}>{connected?'Connected':w.ble.state==='connecting'?'Connecting…':'Not connected'}</span></div>
+   <p className="text-xs text-slate-500 dark:text-slate-300">{connected?w.ble.name+' · GATT connected, no sensor data read':'Discover a compatible nearby BLE peripheral. Optional for simulation.'}</p>
+   <button type="button" className={connected?outline:button+' bg-blue-600 text-white hover:bg-blue-700'} onClick={connected?w.disconnectBluetooth:w.connectBluetooth} disabled={w.ble.state==='connecting'}>{connected?'Disconnect Bluetooth':'Scan & Connect Bluetooth'}</button>
+   {w.ble.error&&<p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{w.ble.error}</p>}
+  </section>
+  <section className={panel}>
+   <div className="flex items-center justify-between gap-3 flex-wrap"><h3 className="font-bold flex items-center gap-2"><Cpu className="text-[#3F7D35] w-5 h-5"/>Virtual wearable</h3><span className={pill(w.virtualReady||w.status.assessmentActive===true)}>{w.status.assessmentActive?'Assessment recording':w.virtualReady?'Connected':w.status.state==='CONNECTING'?'Connecting…':w.status.reachable?'Not connected':'Service offline'}</span></div>
+   <p className="text-xs text-slate-500 dark:text-slate-300">{w.status.deviceId||'TURTLE-VIRTUAL-01'} · Synthetic data over local HTTP</p>
+   <button type="button" className={virtualDisconnect?outline:green} disabled={w.busy||w.status.assessmentActive||w.status.state==='CONNECTING'||!w.status.reachable} onClick={()=>virtualDisconnect?w.command('disconnect'):w.connectVirtual()}>{virtualDisconnect?'Disconnect simulator':'Connect virtual wearable'}</button>
+   {w.error&&<p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{w.error}</p>}
+   {!w.status.reachable&&<p className="text-xs text-amber-700 dark:text-amber-300">Start using npm run dev:hardware.</p>}
+  </section>
+ </div>;
+}
+function Wave({series,labels,colors,title}:{series:number[][];labels:string[];colors:string[];title:string}){
+ const vals=series.flat();const lo=Math.min(...vals),hi=Math.max(...vals);const range=Math.max(1e-6,hi-lo);
+ return <div className="space-y-2"><h4 className="text-sm font-semibold">{title}</h4><div className="rounded-xl bg-[#102b29] p-3">
+  <svg viewBox="0 0 620 130" className="w-full h-36" role="img" aria-label={title}>
+   {[15,40,65,90,115].map(y=><line key={y} x1="0" y1={y} x2="620" y2={y} stroke="#37534d" strokeWidth="1"/>)}
+   {series.map((v,k)=><polyline key={k} points={v.map((n,i)=>`${i/Math.max(1,v.length-1)*620},${115-(n-lo)/range*100}`).join(' ')} stroke={colors[k]} strokeWidth="1.8" fill="none"/>)}
+   {!vals.length&&<text x="310" y="65" fill="#a8c1b9" textAnchor="middle" fontSize="13">Start preview to receive measurements</text>}
+  </svg><div className="flex gap-4 text-xs text-white">{labels.map((v,i)=><span key={v}><span style={{color:colors[i]}}>●</span> {v}</span>)}</div>
+ </div></div>;
+}
+export const HardwareStudio:React.FC<{wearable:WearableController;sessionsRefreshKey:number}> = ({wearable:w,sessionsRefreshKey})=>{
+ const [records,setRecords]=useState<SavedWearable[]>([]);
+ const [historyError,setHistoryError]=useState('');
+ const [selected,setSelected]=useState<string|null>(null);
+ const [gyro,setGyro]=useState(false);
+ const [showAll,setShowAll]=useState(false);
+ const load=()=>{setHistoryError('');getWearableRecords().then(r=>setRecords(r.records)).catch(()=>setHistoryError('Hardware history unavailable.'));};
+ useEffect(load,[sessionsRefreshKey]);
+ const s=w.status;
+ const recent=s.recent||[];
+ const imu=recent.flatMap(p=>p.imu),ppg=recent.flatMap(p=>p.ppg);
+ const preview=s.state==='RECORDING'&&!s.assessmentActive;
+ const active=['RECORDING','RECONNECTING'].includes(s.state||'');
+ const selectedRecord=records.find(r=>r.sessionId===selected);
+ const shown=showAll?records:records.slice(0,12);
+ const configure=(k:string,v:unknown)=>w.command('configure',{[k]:v});
+ return <div className="space-y-5">
+  <header className="rounded-2xl bg-[#1E3E29] text-white p-6"><div className="text-xs text-[#A7F3D0] font-mono">ENGINEERING / HARDWARE VALIDATION</div><h2 className="text-2xl font-bold flex items-center gap-2 mt-1"><Watch className="w-6 h-6"/>Turtle-Watch Hardware Studio</h2><p className="text-sm text-[#D0E4D4] mt-1">Device connectivity, automatic simulation and saved assessment recordings.</p></header>
+  <WearableConnections wearable={w}/>
+  <section className={panel}>
+   <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold text-lg flex items-center gap-2"><Activity className="w-5 h-5 text-[#3F7D35]"/>Live measurement preview</h3><span className={pill(preview)}>{s.assessmentActive?'Reserved for assessment':preview?'Receiving synthetic data':'Preview only · not saved'}</span></div>
+   <p className="text-sm text-slate-500 dark:text-slate-300">The independent virtual device generates varying sensor signals automatically. Preview recordings are temporary; only tracked assessments save data.</p>
+   <div className="flex flex-wrap gap-2">
+    <button type="button" disabled={w.busy||s.assessmentActive||!w.virtualReady||active} className={green} onClick={()=>w.command('start')}>Start live preview</button>
+    <button type="button" disabled={w.busy||s.assessmentActive||!active} className={outline} onClick={()=>w.command('stop')}>Stop preview</button>
+    <button type="button" disabled={w.busy||s.assessmentActive||active||!s.reachable} className={outline} onClick={()=>w.command('clear')}>Clear preview</button>
+   </div>
+   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+   {[['Elapsed',`${((s.elapsedMs||0)/1000).toFixed(1)} s`],['IMU / PPG',`${s.stats?.imuSamples??0} / ${s.stats?.ppgSamples??0}`],['Packet continuity',`${s.stats?.receivedPackets??0} rx · ${s.stats?.missingPackets??0} lost`],['Engineering SQI',s.stats?.quality??'—']].map(([k,v])=><div className="rounded-xl bg-[#F6F8F6] dark:bg-[#172A20] p-3" key={k}><div className="text-xs text-slate-500 dark:text-slate-300">{k}</div><div className="text-lg font-bold">{v}</div></div>)}
+   </div>
+   <div className="flex justify-between items-center gap-2"><span className="text-xs text-slate-500">IMU: 50 Hz · PPG: 100 Hz · pulse input {recent.at(-1)?.bpmSetting??s.settings?.bpm??'—'} BPM · battery {s.batteryV?.toFixed(2)??'—'} V</span><button type="button" className={outline} onClick={()=>setGyro(v=>!v)}>{gyro?'Show acceleration':'Show gyroscope'}</button></div>
+   <Wave title={gyro?'Angular rate · °/s':'Acceleration · g'} series={gyro?[imu.map(x=>x.gx),imu.map(x=>x.gy),imu.map(x=>x.gz)]:[imu.map(x=>x.ax),imu.map(x=>x.ay),imu.map(x=>x.az)]} labels={['X','Y','Z']} colors={['#74c98a','#62c6e6','#eeae70']}/>
+   <Wave title="Red and infrared PPG · synthetic ADC counts" series={[ppg.map(x=>x.ir),ppg.map(x=>x.red)]} labels={['IR','Red']} colors={['#f28b96','#f1cc85']}/>
+   <details className="rounded-xl border border-[#DCE5DE] dark:border-[#21382B] p-4">
+    <summary className="cursor-pointer font-semibold text-sm"><Settings2 className="inline w-4 h-4 mr-2"/>Advanced simulation & fault testing</summary>
+    <fieldset disabled={w.busy||s.assessmentActive||!s.reachable} className="mt-4 space-y-4 disabled:opacity-50">
+     <div className="flex gap-1 flex-wrap">{['OFF','IDLE','CONNECTING','READY_CONNECTED','RECORDING','RECONNECTING','LOW_BATTERY','ERROR_STATE'].map(x=><span key={x} className={'text-[10px] rounded-md px-2 py-1 border '+(s.state===x?'bg-[#1E3E29] text-white':'border-[#DCE5DE] dark:border-[#42614b]')}>{x}</span>)}</div>
+     <div className="flex gap-1.5">{Array.from({length:10},(_,i)=><span key={i} className={'w-4 h-4 rounded-full '+(s.state==='ERROR_STATE'?'bg-red-500':active?'bg-emerald-500':w.virtualReady?'bg-blue-500':'bg-slate-300')}/>)}</div>
+     <div className="grid sm:grid-cols-2 gap-3">
+      <label className="text-sm">Pulse input (BPM)<input key={'bpm'+s.settings?.bpm} type="range" min="60" max="125" defaultValue={s.settings?.bpm??84} className="block w-full accent-[#3F7D35]" onPointerUp={e=>configure('bpm',Number(e.currentTarget.value))} onKeyUp={e=>configure('bpm',Number(e.currentTarget.value))}/><span>{s.settings?.bpm??84}</span></label>
+      <label className="text-sm">Motion intensity<input key={'motion'+s.settings?.motion} type="range" min="0" max="200" defaultValue={s.settings?.motion??30} className="block w-full accent-[#3F7D35]" onPointerUp={e=>configure('motion',Number(e.currentTarget.value))} onKeyUp={e=>configure('motion',Number(e.currentTarget.value))}/><span>{s.settings?.motion??30}%</span></label>
+      <label className="text-sm">Battery voltage<input key={'battery'+s.settings?.battery} type="range" min="3.15" max="4.2" step=".01" defaultValue={s.settings?.battery??3.87} className="block w-full accent-[#3F7D35]" onPointerUp={e=>configure('battery',Number(e.currentTarget.value))} onKeyUp={e=>configure('battery',Number(e.currentTarget.value))}/><span>{s.settings?.battery??3.87} V</span></label>
+      <label className="text-sm">Preview speed<select className="block w-full border rounded-lg p-2 bg-white dark:bg-[#172A20]" value={s.settings?.speed??1} onChange={e=>configure('speed',Number(e.target.value))}><option value="1">1× normal</option><option value="10">10× demonstration</option></select></label>
+      {([['automatic','Automatic signal variation'],['dropLink','Drop virtual link'],['poorContact','Poor PPG contact'],['stallFifo','Stall FIFO reads'],['sensorFault','Inject sensor fault']] as const).map(([k,label])=><label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.settings?.[k]??false} onChange={e=>configure(k,e.target.checked)}/>{label}</label>)}
+     </div>
+     <p className="text-xs text-slate-500">FIFO {s.fifoOccupancy??0}/32 · {s.fifoOverflows??0} overflows · {s.stats?.saturatedImu??0} saturated samples.</p>
+     <button type="button" className={outline} disabled={active||s.state==='CONNECTING'} onClick={()=>w.command('reset')}>Reset virtual device</button>
+     <div className="bg-[#102b29] text-emerald-100 rounded-lg p-3 text-xs font-mono max-h-40 overflow-auto">{(s.transitions||[]).slice(-8).reverse().map((t,i)=><div key={i}>{t.state}: {t.reason}</div>)}</div>
+    </fieldset>
+   </details>
+  </section>
+  <section className={panel}>
+   <div className="flex flex-wrap justify-between items-center gap-2"><h3 className="text-lg font-bold flex items-center gap-2"><Database className="w-5 h-5 text-[#3F7D35]"/>Saved hardware recordings</h3><button type="button" className={outline} onClick={load}><RefreshCw className="w-4 h-4 inline mr-2"/>Refresh</button></div>
+   <p className="text-sm text-slate-500 dark:text-slate-300">Tracked assessments only. Legacy or imported sessions show a placeholder when no wearable recording exists.</p>
+   {historyError&&<p role="alert" className="text-sm text-amber-600">{historyError}</p>}
+   <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead><tr className="border-b border-[#DCE5DE] dark:border-[#21382B] text-xs text-slate-500"><th className="py-2 pr-3">Session / participant</th><th className="py-2 pr-3">Source</th><th className="py-2 pr-3">Duration</th><th className="py-2">Actions</th></tr></thead><tbody>{shown.map(r=><tr key={r.sessionId} className="border-b border-[#DCE5DE] dark:border-[#21382B]"><td className="py-3 pr-3"><div className="font-semibold">{r.sessionId}</div><div className="text-xs text-slate-500">{r.participantId}</div></td><td className="py-3 pr-3">{r.summary?<span className="text-emerald-700 dark:text-emerald-300 font-medium">Emulated · {r.summary.status}</span>:<span className="text-slate-500">Placeholder</span>}</td><td className="py-3 pr-3">{r.summary?`${(r.summary.durationMs/1000).toFixed(1)} s`:'—'}</td><td className="py-3 flex flex-wrap gap-2"><button type="button" className="text-sm font-semibold text-[#397437] dark:text-emerald-300" onClick={()=>setSelected(r.sessionId)}>View</button>{r.summary&&<a href={wearableCsv(r.sessionId)} className="text-sm font-semibold text-[#397437] dark:text-emerald-300"><Download className="w-4 h-4 inline"/> CSV</a>}</td></tr>)}</tbody></table></div>
+   {!shown.length&&<p className="text-sm text-slate-500">No tracked sessions yet.</p>}
+   {records.length>12&&<button type="button" className={outline} onClick={()=>setShowAll(v=>!v)}>{showAll?'Show recent':'View all'}</button>}
+   {selectedRecord&&<div className="space-y-2"><div className="flex justify-between"><strong>{selectedRecord.sessionId}</strong><button type="button" onClick={()=>setSelected(null)} className="text-sm text-slate-500">Close</button></div><WearableResults summary={selectedRecord.summary} sessionId={selectedRecord.sessionId}/></div>}
+  </section>
+ </div>;
 };

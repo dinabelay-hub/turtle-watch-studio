@@ -23,6 +23,8 @@ interface StimulusPlayerProps {
   videoId: string;
   participantId: string;
   participantAge: number;
+  onRecordingStart?: () => void;
+  hardwareStatus?: string;
   onFinishSession: (data: {
     gazePoints: GazePoint[];
     interruptions: InterruptionEvent[];
@@ -42,6 +44,8 @@ export const StimulusPlayer: React.FC<StimulusPlayerProps> = ({
   videoId = 'HNXxJIhVALI',
   participantId,
   participantAge,
+  onRecordingStart,
+  hardwareStatus,
   onFinishSession,
   onAbort,
   currentGaze,
@@ -49,6 +53,13 @@ export const StimulusPlayer: React.FC<StimulusPlayerProps> = ({
   isSimulated,
   onToggleSimulated,
 }) => {
+  const wearableStarted = useRef(false);
+  useEffect(() => {
+    if (!wearableStarted.current) {
+      wearableStarted.current = true;
+      onRecordingStart?.();
+    }
+  }, [onRecordingStart]);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [sessionTime, setSessionTime] = useState<number>(0);
   const [liveTelemetry, setLiveTelemetry] = useState<{
@@ -446,6 +457,7 @@ export const StimulusPlayer: React.FC<StimulusPlayerProps> = ({
       >
         <span className={`w-2 h-2 rounded-full ${currentGaze?.valid ? 'bg-emerald-400' : 'bg-rose-500 animate-ping'}`} />
         <span className="font-semibold text-slate-200">{participantId}</span>
+        {hardwareStatus && <span className="text-emerald-300 hidden lg:inline text-[10px]">{hardwareStatus}</span>}
         <span className="text-slate-600">|</span>
         <Activity className="w-3.5 h-3.5 text-cyan-400" />
         <span>T+{Math.floor(sessionTime / 60)}:{String(sessionTime % 60).padStart(2, '0')}</span>

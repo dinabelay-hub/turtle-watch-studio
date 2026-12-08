@@ -4,6 +4,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { registerMeasurementEmulator } from './emulator/receiver.mjs';
 import { createServer as createViteServer } from 'vite';
 import { createDatabase } from './server/db';
 import type { DatabaseHandle } from './server/db';
@@ -198,6 +199,22 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Serv
 
   // Attach authenticated user from HTTP-only session cookie on all API requests
   app.use('/api', auth.attachAuth);
+  app.use('/hardware-emulator', auth.attachAuth, auth.requireRole(['admin', 'researcher']));
+  app.use(
+    '/api/measurement',
+    auth.requireRole(['admin', 'researcher']),
+    (req: Request, res: Response, next: NextFunction) => {
+      if (req.method === 'POST') {
+        auth.verifyCsrf(req, res, next);
+        return;
+      }
+      next();
+    }
+  );
+  const measurementAdapter = registerMeasurementEmulator(app, path.join(__dirname, 'public'), {
+    dataDir: path.resolve(__dirname, 'data'),
+    getSessions: () => repo.listAssessmentSessions(),
+  });
 
   // ===========================================================================
   // PUBLIC HEALTH & AUTHENTICATION ENDPOINTS
@@ -849,6 +866,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Serv
           res.status(404).json({ error: 'Session not found.' });
           return;
         }
+        measurementAdapter.deleteRecord(req.params.id);
         await repo.recordAuditEvent({
           actorUserId: req.authUser!.id,
           actorRole: req.authUser!.role,

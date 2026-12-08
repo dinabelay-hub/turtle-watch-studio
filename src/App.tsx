@@ -15,6 +15,8 @@ import { SessionSummaryModal } from './components/SessionSummaryModal';
 import { ResearchDashboard } from './components/ResearchDashboard';
 import { ColabModelStudio } from './components/ColabModelStudio';
 import { RealEyeIntegration } from './components/RealEyeIntegration';
+import { useWearable, WearableSummary, wearableRequest } from './services/wearable';
+import { HardwareStudio } from './components/HardwareStudio';
 import { AdminConsole } from './components/AdminConsole';
 import { SessionDetailDrawer } from './components/SessionDetailDrawer';
 import {
@@ -76,6 +78,12 @@ export default function App() {
   const [assessmentSaveError, setAssessmentSaveError] = useState('');
 
   const [activeTab, setActiveTab] = useState<AppTab>('participant');
+  const [hardwareSubTab, setHardwareSubTab] = useState<'hardware' | 'realeye'>('hardware');
+  const wearable = useWearable();
+  const wearableEnabled = useRef(false);
+  const assessmentIdRef = useRef('');
+  const finishingRef = useRef(false);
+  const [hardwareHistoryRevision, setHardwareHistoryRevision] = useState(0);
   const [assessmentStep, setAssessmentStep] = useState<'SETUP' | 'CALIBRATION' | 'STIMULUS'>(
     'SETUP'
   );
@@ -124,6 +132,7 @@ export default function App() {
   const [justCompletedSession, setJustCompletedSession] = useState<{
     session: AssessmentSession;
     isGuest: boolean;
+    wearableSummary?: WearableSummary | null;
   } | null>(null);
 
   // References (videoElemRef stays persistently mounted so capture never drops between calibration & task)
@@ -346,6 +355,8 @@ export default function App() {
             role: nextRole,
             isGuestParticipant: false,
           };
+    void wearable.abortAssessment();
+    wearableEnabled.current = false;
 
     setActiveUser(nextProfile);
     setSelectedSessionForDetail(null);
@@ -373,13 +384,17 @@ export default function App() {
 
   // Handle participant intake submit -> enter full-screen 9-point calibration (PREPARING -> READY)
   const handleStartParticipantIntake = async (
-    data: Omit<typeof participantInfo, 'notes'> & { isSimulated: boolean; notes?: string }
+    data: Omit<typeof participantInfo, 'notes'> & { isSimulated: boolean; notes?: string; useWearable: boolean }
   ) => {
     setAssessmentSaveError('');
     const enforcedGuest = !researchCollectionEnabled || !authenticatedUser ||
       Boolean(activeUser.isGuestParticipant || data.isGuestMode);
+    wearableEnabled.current = data.useWearable;
+    assessmentIdRef.current = `SES-${crypto.randomUUID()}`;
+    finishingRef.current = false;
+    const { useWearable: _useWearable, ...intake } = data;
     setParticipantInfo({
-      ...data,
+      ...intake,
       isGuestMode: enforcedGuest,
       notes: data.notes ?? '',
     });
@@ -394,7 +409,6 @@ export default function App() {
         `Prepared ${data.taskProtocol} for ${data.participantId} (${data.isSimulated ? 'Cursor Demo' : 'Webcam 3D Iris'})`
       );
     }
-
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen();
@@ -402,12 +416,10 @@ export default function App() {
     } catch {
       // Fall back to fixed full-viewport mode when embedded in iframe
     }
-
     if (trackerRef.current) {
       trackerRef.current.resetCalibration();
       setCalibrationQuality(trackerRef.current.getCalibrationQuality());
     }
-
     setAssessmentStep('CALIBRATION');
 
     if (!data.isSimulated && videoElemRef.current && trackerRef.current) {
@@ -420,16 +432,6 @@ export default function App() {
     transitionSessionState('READY');
   };
 
-  const saveCompletedAssessment = async (session: AssessmentSession) => {
-    try {
-      const saved = await api.saveSession(session, participantInfo.consentAcknowledged);
-      setJustCompletedSession({ session: saved, isGuest: false });
-      await loadSessions();
-      if (authenticatedUser?.role === 'admin') await loadAuditLogs('admin');
-    } catch (error) {
-      setAssessmentSaveError(error instanceof Error ? error.message : 'Unable to save the assessment.');
-    }
-  };
 
   const handleCalibrationComplete = () => {
     transitionSessionState('RECORDING');
@@ -458,6 +460,44 @@ export default function App() {
       trackerRef.current.setSimulatedTarget(x, y);
     }
   };
+  const beginWearableRecording = () =>
+    wearable.beginAssessment(wearableEnabled.current, participantInfo.isGuestMode, assessmentIdRef.current);
+  const hardwareRibbon = wearableEnabled.current
+    ? wearable.captureState === 'recording' ? 'Wearable recording · simulated'
+      : wearable.captureState === 'starting' ? 'Wearable starting…'
+      : wearable.captureState === 'interrupted' || wearable.captureState === 'partial' ? 'Wearable interrupted'
+      : wearable.captureState === 'unavailable' ? 'Wearable unavailable' : 'Wearable ready'
+    : 'Wearable off';
+  const completeAssessment = async (newSession: AssessmentSession) => {
+    const capture = await wearable.finishAssessment();
+    let summary = capture?.summary ?? null;
+    if (participantInfo.isGuestMode) {
+      logAudit('GUEST_SESSION_COMPLETED', 'Completed temporary guest assessment — no session or wearable data saved');
+      setJustCompletedSession({ session: newSession, isGuest: true, wearableSummary: summary });
+      return;
+    }
+    let saved: AssessmentSession;
+    try {
+      saved = await api.saveSession(newSession, participantInfo.consentAcknowledged);
+    } catch (e) {
+      console.warn('Assessment could not be saved', e);
+      if (capture) await wearableRequest('assessment/abort', { captureId: capture.captureId }).catch(() => {});
+      setAssessmentSaveError(e instanceof Error ? e.message : 'Unable to save the assessment.');
+      return;
+    }
+    if (capture?.canCommit) {
+      try {
+        summary = (await wearable.commitAssessment(capture.captureId, saved.id)).summary;
+      } catch (e) {
+        console.warn('Wearable recording could not be saved', e);
+        await wearableRequest('assessment/abort', { captureId: capture.captureId }).catch(() => {});
+      }
+    }
+    logAudit('SESSION_COMPLETED', `Saved ${saved.id} (${saved.participantId}) · SQI ${saved.sqi.score} (${saved.sqi.rating})`);
+    setJustCompletedSession({ session: saved, isGuest: false, wearableSummary: summary });
+    await loadSessions();
+    setHardwareHistoryRevision(v => v + 1);
+  };
 
   // Stage 1 completion inside Full BALLADEER Battery -> transition seamlessly to Stage 2 (Slackline)
   const handleBatteryRobotsComplete = (data: StageCaptureData) => {
@@ -480,6 +520,8 @@ export default function App() {
       await handleFinishStimulusSession(slacklineData);
       return;
     }
+    if (finishingRef.current) return;
+    finishingRef.current = true;
 
     transitionSessionState('FINALIZING');
     const merged = mergeBalladeerBatterySession(robotsData, slacklineData);
@@ -559,7 +601,7 @@ export default function App() {
 
     transitionSessionState('COMPLETED');
     const newSession: AssessmentSession = {
-      id: `SES-${Date.now().toString(36).toUpperCase()}`,
+      id: assessmentIdRef.current,
       participantId: participantInfo.participantId,
       participantAge: participantInfo.participantAge,
       participantGender: participantInfo.participantGender,
@@ -602,12 +644,7 @@ export default function App() {
     robotsStageRef.current = null;
     setBatteryStage(1);
 
-    if (isGuestRun) {
-      // Guest sessions are strictly non-persistent: zero DB rows, zero localStorage, zero server logs
-      setJustCompletedSession({ session: newSession, isGuest: true });
-    } else {
-      await saveCompletedAssessment(newSession);
-    }
+    await completeAssessment(newSession);
 
     setParticipantInfo(prev => ({
       ...prev,
@@ -627,6 +664,8 @@ export default function App() {
     abbreviatedDemo?: boolean;
     nominalDurationSeconds?: number;
   }) => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
     transitionSessionState('FINALIZING');
     const extractedFeatures = extractFeaturesFromGaze(
       data.gazePoints,
@@ -717,7 +756,7 @@ export default function App() {
 
     transitionSessionState('COMPLETED');
     const newSession: AssessmentSession = {
-      id: `SES-${Date.now().toString(36).toUpperCase()}`,
+      id: assessmentIdRef.current,
       participantId: participantInfo.participantId,
       participantAge: participantInfo.participantAge,
       participantGender: participantInfo.participantGender,
@@ -757,12 +796,7 @@ export default function App() {
       })),
     };
 
-    if (isGuestRun) {
-      // Guest sessions are strictly non-persistent: zero DB rows, zero localStorage, zero server logs
-      setJustCompletedSession({ session: newSession, isGuest: true });
-    } else {
-      await saveCompletedAssessment(newSession);
-    }
+    await completeAssessment(newSession);
 
     setParticipantInfo(prev => ({
       ...prev,
@@ -772,6 +806,8 @@ export default function App() {
   };
 
   const handleAbortSession = () => {
+    void wearable.abortAssessment();
+    wearableEnabled.current = false;
     try {
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
@@ -809,6 +845,7 @@ export default function App() {
     }
     if (userRole === 'participant' && tab !== 'participant') return;
     if (authenticatedUser?.role !== 'admin' && tab === 'admin') return;
+    if (tab !== 'participant' && assessmentStep !== 'SETUP' && wearableEnabled.current) handleAbortSession();
     setActiveTab(tab);
   };
 
@@ -842,6 +879,8 @@ export default function App() {
         activeTab={activeTab}
         setActiveTab={handleSelectTab}
         onNewSession={() => {
+          void wearable.abortAssessment();
+          wearableEnabled.current = false;
           setPrefillPatient(null);
           setActiveTab('participant');
           setAssessmentStep('SETUP');
@@ -884,6 +923,7 @@ export default function App() {
             {assessmentStep === 'SETUP' && (
               <ParticipantSetup
                 onStart={handleStartParticipantIntake}
+                wearable={wearable}
                 isSimulated={isSimulated}
                 onToggleSimulated={setIsSimulated}
                 activeUser={activeUser}
@@ -916,6 +956,8 @@ export default function App() {
                   if (document.fullscreenElement) {
                     document.exitFullscreen().catch(() => {});
                   }
+                  void wearable.abortAssessment();
+                  wearableEnabled.current = false;
                   setAssessmentStep('SETUP');
                   if (userRole !== 'participant') {
                     setActiveTab('integrations');
@@ -935,6 +977,8 @@ export default function App() {
                   isSimulated={isSimulated}
                   onToggleSimulated={setIsSimulated}
                   onSimulateMouseMove={handleSimulateMouseMove}
+                  onRecordingStart={beginWearableRecording}
+                  hardwareStatus={hardwareRibbon}
                   onFinishSession={handleBatteryRobotsComplete}
                   onAbort={handleAbortSession}
                   batteryStage={{
@@ -956,6 +1000,8 @@ export default function App() {
                   isSimulated={isSimulated}
                   onToggleSimulated={setIsSimulated}
                   onSimulateMouseMove={handleSimulateMouseMove}
+                  onRecordingStart={beginWearableRecording}
+                  hardwareStatus={hardwareRibbon}
                   onFinishSession={handleBatterySlacklineComplete}
                   onAbort={handleAbortSession}
                   batteryStage={{
@@ -974,6 +1020,8 @@ export default function App() {
                 isSimulated={isSimulated}
                 onToggleSimulated={setIsSimulated}
                 onSimulateMouseMove={handleSimulateMouseMove}
+                onRecordingStart={beginWearableRecording}
+                hardwareStatus={hardwareRibbon}
                 onFinishSession={handleFinishStimulusSession}
                 onAbort={handleAbortSession}
               />
@@ -988,6 +1036,8 @@ export default function App() {
                   isSimulated={isSimulated}
                   onToggleSimulated={setIsSimulated}
                   onSimulateMouseMove={handleSimulateMouseMove}
+                  onRecordingStart={beginWearableRecording}
+                  hardwareStatus={hardwareRibbon}
                   onFinishSession={handleFinishStimulusSession}
                   onAbort={handleAbortSession}
                 />
@@ -1000,6 +1050,8 @@ export default function App() {
                 participantAge={participantInfo.participantAge}
                 currentGaze={currentGaze}
                 onFinishSession={handleFinishStimulusSession}
+                onRecordingStart={beginWearableRecording}
+                hardwareStatus={hardwareRibbon}
                 onAbort={handleAbortSession}
                 onSimulateMouseMove={handleSimulateMouseMove}
                 isSimulated={isSimulated}
@@ -1009,6 +1061,8 @@ export default function App() {
                     document.exitFullscreen().catch(() => {});
                   }
                   setAssessmentStep('SETUP');
+                  void wearable.abortAssessment();
+                  wearableEnabled.current = false;
                   if (userRole !== 'participant') {
                     setActiveTab('integrations');
                   }
@@ -1025,6 +1079,8 @@ export default function App() {
             onSelectSession={session => setSelectedSessionForDetail(session)}
             onRefresh={loadSessions}
             onNewSession={() => {
+              void wearable.abortAssessment();
+              wearableEnabled.current = false;
               setPrefillPatient(null);
               setActiveTab('participant');
               setAssessmentStep('SETUP');
@@ -1049,9 +1105,16 @@ export default function App() {
           />
         )}
 
-        {/* TAB 4: RealEye.io Integration & Multi-Sensor Hub */}
         {activeTab === 'integrations' && userRole !== 'participant' && (
-          <RealEyeIntegration onSessionRegistered={() => loadSessions()} researchCollectionEnabled={researchCollectionEnabled} />
+          <div className="space-y-6">
+            <div className="flex gap-2 border-b border-slate-200 dark:border-slate-700" role="tablist" aria-label="Hardware integrations">
+              <button type="button" role="tab" aria-selected={hardwareSubTab === 'hardware'} onClick={() => setHardwareSubTab('hardware')} className={`px-4 py-2 text-sm font-medium border-b-2 ${hardwareSubTab === 'hardware' ? 'border-cyan-600 text-cyan-700 dark:text-cyan-300' : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}>Hardware Studio</button>
+              <button type="button" role="tab" aria-selected={hardwareSubTab === 'realeye'} onClick={() => setHardwareSubTab('realeye')} className={`px-4 py-2 text-sm font-medium border-b-2 ${hardwareSubTab === 'realeye' ? 'border-cyan-600 text-cyan-700 dark:text-cyan-300' : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}>RealEye Integration</button>
+            </div>
+            {hardwareSubTab === 'hardware'
+              ? <HardwareStudio wearable={wearable} sessionsRefreshKey={hardwareHistoryRevision} />
+              : <RealEyeIntegration onSessionRegistered={() => loadSessions()} researchCollectionEnabled={researchCollectionEnabled} />}
+          </div>
         )}
       </main>
 
@@ -1071,6 +1134,7 @@ export default function App() {
           hideParticipantScores
           isGuestSession={justCompletedSession.isGuest}
           onClose={() => setJustCompletedSession(null)}
+          wearableSummary={justCompletedSession.wearableSummary}
           onGoToDashboard={() => {
             setJustCompletedSession(null);
             setActiveTab('dashboard');
