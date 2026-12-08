@@ -1,0 +1,34 @@
+{
+  "rf_combined.joblib": {
+    "sha256": "6124234456146fd92332bff0fa0be1dd6123ce7579cfca9f19202b2d075feada",
+    "bytes": 1853029
+  },
+  "rf_gaze.joblib": {
+    "sha256": "553570ff115a195c789fc80957b35e84aedb9ad865ccaafa97058537ef3e75f5",
+    "bytes": 1955717
+  },
+  "xgb_gaze_int.joblib": {
+    "sha256": "094615cfae2e6dc955ec645b58a75a171b523024ddbb55040c292ab1ac90e580",
+    "bytes": 318070
+  },
+  "xgb_behaviour.joblib": {
+    "sha256": "2c73a42d0f96cf8ab07f4c093124023deba8a04b251753e77b3c937145cc9969",
+    "bytes": 319769
+  },
+  "svm_gaze.joblib": {
+    "sha256": "406b681e839cc62b4e84c8f157e0b3f7c76ed6090f53bb9479629625b31a1a7f",
+    "bytes": 50357
+  },
+  "lr_gaze.joblib": {
+    "sha256": "8c15176d1d91c7e97abc0c2130ff6c79f21fe01aee61714294cf46483b878688",
+    "bytes": 12025
+  },
+  "xgb_gaze.joblib": {
+    "sha256": "8e44b685a462c85e6874b6fd2ee9c91819fe9cc77ae3ecb6d74d9093de05ab0c",
+    "bytes": 318193
+  },
+  "rf_gaze_int.joblib": {
+    "sha256": "98528c5c822e41882dfbd96b8ff3859fe79fae8159b0cb2fb8515ab99d227b4b",
+    "bytes": 1900453
+  }
+}

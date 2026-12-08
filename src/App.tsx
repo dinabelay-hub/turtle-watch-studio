@@ -29,32 +29,28 @@ import {
   mergeBalladeerBatterySession,
   StageCaptureData,
 } from './services/featureExtractor';
-import { runInference } from './services/mlModel';
-import { api } from './services/api';
+import {
+  buildPredictionFromServiceResponse,
+  extractFeaturesAndValidateAsync,
+} from './services/mlModel';
+import { api, AuthenticatedUser } from './services/api';
 import {
   ActiveUserProfile,
+  AssessmentCompatibilityReport,
   AssessmentSession,
   AuditLogEntry,
   BehavioralTaskMetrics,
+  EvidenceCategory,
   GazePoint,
   InterruptionEvent,
+  MLModelKey,
+  MLPrediction,
+  QualityAdaptationReport,
   SessionStatus,
   SignalQualityIndex,
   TaskProtocol,
   UserRole,
 } from './types';
-
-const AUDIT_STORAGE_KEY = 'turtlewatch_audit_log_v1';
-
-function loadInitialAuditLogs(): AuditLogEntry[] {
-  try {
-    const raw = localStorage.getItem(AUDIT_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {
-    // Ignore storage errors
-  }
-  return [];
-}
 
 function defaultTabForRole(role: UserRole): AppTab {
   if (role === 'admin') return 'admin';
@@ -65,20 +61,23 @@ function defaultTabForRole(role: UserRole): AppTab {
 export default function App() {
   // Interactive minimalist Turtle-Watch entry gate
   const [showSplash, setShowSplash] = useState<boolean>(true);
+  const [requestedRole, setRequestedRole] = useState<UserRole>();
+  const [authenticatedUser, setAuthenticatedUser] = useState<AuthenticatedUser | null>(null);
+  const [needsBootstrap, setNeedsBootstrap] = useState<boolean>(false);
   const [activeUser, setActiveUser] = useState<ActiveUserProfile>({
-    name: 'Clinician / Researcher',
-    role: 'researcher',
-    isGuestParticipant: false,
+    name: 'Guest Participant',
+    role: 'participant',
+    isGuestParticipant: true,
   });
   const userRole = activeUser.role;
 
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => loadInitialAuditLogs());
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
-  // Admin Governance Policies (FR-01 / NFR-04)
-  const [requirePasscode, setRequirePasscode] = useState<boolean>(false);
-  const [hideParticipantScores, setHideParticipantScores] = useState<boolean>(true);
+  // Admin Governance Policies (persisted in PostgreSQL)
+  const [researchCollectionEnabled, setResearchCollectionEnabled] = useState(false);
+  const [assessmentSaveError, setAssessmentSaveError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<AppTab>('participant');
   const [hardwareSubTab, setHardwareSubTab] = useState<'hardware' | 'realeye'>('hardware');
   const wearable = useWearable();
   const wearableEnabled = useRef(false);
@@ -106,7 +105,8 @@ export default function App() {
     taskProtocol: 'balladeer-battery' as TaskProtocol,
     videoId: 'balladeer-battery',
     videoTitle: 'Complete 2-Game Assessment (Robots + Slackline)',
-    isGuestMode: false,
+    isGuestMode: true,
+    consentAcknowledged: false,
     notes: '',
   });
   const [prefillPatient, setPrefillPatient] = useState<{
@@ -139,38 +139,28 @@ export default function App() {
   const trackerRef = useRef<WebcamEyeTracker | null>(null);
   const videoElemRef = useRef<HTMLVideoElement | null>(null);
 
-  const logAudit = (
-    action: string,
-    detail: string,
-    roleOverride?: UserRole,
-    actorNameOverride?: string
-  ) => {
-    const entry: AuditLogEntry = {
-      id: `AUD-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 999)}`,
-      timestamp: new Date().toISOString(),
-      role: roleOverride ?? activeUser.role,
-      actorName: actorNameOverride ?? activeUser.name,
-      action,
-      detail,
-    };
-    setAuditLogs(prev => {
-      const next = [entry, ...prev].slice(0, 80);
-      try {
-        localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore quota issues
-      }
-      return next;
-    });
+  const loadAuditLogs = async (roleOverride?: UserRole) => {
+    const effectiveRole = roleOverride ?? authenticatedUser?.role;
+    if (effectiveRole !== 'admin') {
+      setAuditLogs([]);
+      return;
+    }
+    try {
+      const events = await api.getAuditEvents(120);
+      setAuditLogs(events);
+    } catch {
+      setAuditLogs([]);
+    }
   };
 
-  const handleClearAuditLogs = () => {
-    setAuditLogs([]);
-    try {
-      localStorage.removeItem(AUDIT_STORAGE_KEY);
-    } catch {
-      // Ignore
-    }
+  const logAudit = (action: string, detail: string) => {
+    // Strict privacy invariant: never log guest assessments to server or browser storage
+    if (!authenticatedUser || activeUser.isGuestParticipant || authenticatedUser.role === 'participant') return;
+    void api.recordAuditEvent(action, detail).then(() => {
+      if (authenticatedUser.role === 'admin') {
+        void loadAuditLogs('admin');
+      }
+    });
   };
 
   const transitionSessionState = (nextStatus: SessionStatus, resetHistory = false) => {
@@ -188,13 +178,56 @@ export default function App() {
     else document.documentElement.classList.remove('dark');
   }, [isDark]);
 
-  const loadSessions = async () => {
-    const list = await api.getSessions();
-    setSessions(list);
+  const loadSessions = async (userOverride?: AuthenticatedUser | null) => {
+    const staffUser = userOverride !== undefined ? userOverride : authenticatedUser;
+    if (!staffUser || staffUser.role === 'participant') {
+      setSessions([]);
+      return;
+    }
+    try {
+      const list = await api.getSessions();
+      setSessions(list);
+    } catch {
+      setSessions([]);
+    }
   };
 
+  // Bootstrap server-side session state on mount
   useEffect(() => {
-    loadSessions();
+    let active = true;
+    api
+      .getAuthStatus()
+      .then(status => {
+        if (!active) return;
+        setNeedsBootstrap(status.needsBootstrap);
+        setResearchCollectionEnabled(status.researchCollectionEnabled);
+        if (status.authenticated && status.user) {
+          setAuthenticatedUser(status.user);
+          setActiveUser({
+            name: status.user.displayName,
+            email: status.user.email,
+            participantId: status.user.participantId,
+            role: status.user.role,
+            isGuestParticipant: false,
+          });
+          setActiveTab(defaultTabForRole(status.user.role));
+          void loadSessions(status.user);
+          if (status.user.role === 'admin') {
+            void loadAuditLogs('admin');
+          }
+        } else {
+          setAuthenticatedUser(null);
+          setSessions([]);
+          setAuditLogs([]);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthenticatedUser(null);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const assessmentStepRef = useRef<'SETUP' | 'CALIBRATION' | 'STIMULUS'>(assessmentStep);
@@ -229,52 +262,109 @@ export default function App() {
     }
   }, [isSimulated]);
 
-  // Role entry from the flipped Turtle-Watch
-  const handleEnterFromSplash = (profile: ActiveUserProfile) => {
-    setActiveUser(profile);
-    setActiveTab(defaultTabForRole(profile.role));
+  // Role entry from the flipped Turtle-Watch.
+  const handleEnterFromSplash = (
+    profile: ActiveUserProfile,
+    authUser?: AuthenticatedUser | null
+  ) => {
+    const resolvedAuth = authUser !== undefined ? authUser : authenticatedUser;
+    setSelectedSessionForDetail(null);
+    setJustCompletedSession(null);
+    setPrefillPatient(null);
+    if (profile.isGuestParticipant || !resolvedAuth) {
+      setActiveUser({
+        name: 'Guest Participant',
+        role: 'participant',
+        isGuestParticipant: true,
+      });
+      setActiveTab('participant');
+      setSessions([]);
+      setAuditLogs([]);
+    } else {
+      setAuthenticatedUser(resolvedAuth);
+      setNeedsBootstrap(false);
+      setActiveUser({
+        name: resolvedAuth.displayName,
+        email: resolvedAuth.email,
+        participantId: resolvedAuth.participantId,
+        role: resolvedAuth.role,
+        isGuestParticipant: false,
+      });
+      setActiveTab(defaultTabForRole(resolvedAuth.role));
+      void loadSessions(resolvedAuth);
+      if (resolvedAuth.role === 'admin') {
+        void loadAuditLogs('admin');
+      }
+    }
     setAssessmentStep('SETUP');
     transitionSessionState('CREATED', true);
     setShowSplash(false);
-    logAudit(
-      'ROLE_ACCESS_GRANTED',
-      `Entered Turtle-Watch Studio as ${profile.name}${profile.isGuestParticipant ? ' (Guest Mode)' : ''}`,
-      profile.role,
-      profile.name
-    );
+    setRequestedRole(undefined);
   };
 
+  const handleLogout = async () => {
+    await api.logout();
+    setAuthenticatedUser(null);
+    setSessions([]);
+    setAuditLogs([]);
+    setSelectedSessionForDetail(null);
+    setJustCompletedSession(null);
+    setPrefillPatient(null);
+    setActiveUser({
+      name: 'Guest Participant',
+      role: 'participant',
+      isGuestParticipant: true,
+    });
+    setActiveTab('participant');
+    setAssessmentStep('SETUP');
+    setShowSplash(true);
+    try {
+      const status = await api.getAuthStatus();
+      setNeedsBootstrap(status.needsBootstrap);
+    } catch {
+      // Ignore
+    }
+  };
+
+  // Workspace view switcher — strictly bounded by the server-verified role (never elevates privileges)
   const handleChangeRole = (nextRole: UserRole) => {
+    if (!authenticatedUser || authenticatedUser.role === 'participant') {
+      if (nextRole !== 'participant') {
+        setRequestedRole(nextRole);
+        setShowSplash(true);
+      }
+      return;
+    }
+    if (nextRole === 'admin' && authenticatedUser.role !== 'admin') {
+      setRequestedRole('admin');
+      setShowSplash(true);
+      return;
+    }
+
     const nextProfile: ActiveUserProfile =
       nextRole === 'participant'
         ? {
-            name: 'Guest Participant',
+            name: `${authenticatedUser.displayName} (Participant Preview)`,
+            email: authenticatedUser.email,
             role: 'participant',
             isGuestParticipant: true,
           }
-        : nextRole === 'admin'
-          ? {
-              name: 'Administrator',
-              role: 'admin',
-              isGuestParticipant: false,
-            }
-          : {
-              name: 'Clinician / Researcher',
-              role: 'researcher',
-              isGuestParticipant: false,
-            };
+        : {
+            name: authenticatedUser.displayName,
+            email: authenticatedUser.email,
+            role: nextRole,
+            isGuestParticipant: false,
+          };
     void wearable.abortAssessment();
     wearableEnabled.current = false;
 
     setActiveUser(nextProfile);
+    setSelectedSessionForDetail(null);
+    setJustCompletedSession(null);
+    setPrefillPatient(null);
     setActiveTab(defaultTabForRole(nextRole));
     setAssessmentStep('SETUP');
-    logAudit(
-      'ROLE_SWITCHED',
-      `Switched workspace mode to ${nextProfile.name}`,
-      nextRole,
-      nextProfile.name
-    );
+    logAudit('WORKSPACE_VIEW_CHANGED', `Switched UI workspace view to ${nextRole}`);
   };
 
   const handleRecordFollowUp = (patient: {
@@ -282,6 +372,10 @@ export default function App() {
     participantAge: number;
     participantGender: 'M' | 'F';
   }) => {
+    if (!authenticatedUser || authenticatedUser.role === 'participant') {
+      setShowSplash(true);
+      return;
+    }
     setPrefillPatient(patient);
     setActiveTab('participant');
     setAssessmentStep('SETUP');
@@ -292,20 +386,29 @@ export default function App() {
   const handleStartParticipantIntake = async (
     data: Omit<typeof participantInfo, 'notes'> & { isSimulated: boolean; notes?: string; useWearable: boolean }
   ) => {
+    setAssessmentSaveError('');
+    const enforcedGuest = !researchCollectionEnabled || !authenticatedUser ||
+      Boolean(activeUser.isGuestParticipant || data.isGuestMode);
     wearableEnabled.current = data.useWearable;
     assessmentIdRef.current = `SES-${crypto.randomUUID()}`;
     finishingRef.current = false;
     const { useWearable: _useWearable, ...intake } = data;
-    setParticipantInfo({ ...intake, notes: data.notes ?? '' });
+    setParticipantInfo({
+      ...intake,
+      isGuestMode: enforcedGuest,
+      notes: data.notes ?? '',
+    });
     setPrefillPatient(null);
     setBatteryStage(1);
     robotsStageRef.current = null;
     setIsSimulated(data.isSimulated);
     transitionSessionState('PREPARING', true);
-    logAudit(
-      'SESSION_INITIALIZED',
-      `Prepared ${data.taskProtocol} for ${data.isGuestMode ? 'Guest (No Save)' : data.participantId} (${data.isSimulated ? 'Cursor Demo' : 'Webcam 3D Iris'})`
-    );
+    if (!enforcedGuest) {
+      logAudit(
+        'SESSION_INITIALIZED',
+        `Prepared ${data.taskProtocol} for ${data.participantId} (${data.isSimulated ? 'Cursor Demo' : 'Webcam 3D Iris'})`
+      );
+    }
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen();
@@ -328,6 +431,7 @@ export default function App() {
     }
     transitionSessionState('READY');
   };
+
 
   const handleCalibrationComplete = () => {
     transitionSessionState('RECORDING');
@@ -374,11 +478,11 @@ export default function App() {
     }
     let saved: AssessmentSession;
     try {
-      saved = await api.saveSession(newSession);
+      saved = await api.saveSession(newSession, participantInfo.consentAcknowledged);
     } catch (e) {
       console.warn('Assessment could not be saved', e);
       if (capture) await wearableRequest('assessment/abort', { captureId: capture.captureId }).catch(() => {});
-      setJustCompletedSession({ session: newSession, isGuest: false, wearableSummary: summary });
+      setAssessmentSaveError(e instanceof Error ? e.message : 'Unable to save the assessment.');
       return;
     }
     if (capture?.canCommit) {
@@ -401,7 +505,15 @@ export default function App() {
     setBatteryStage(2);
   };
 
-  // Stage 2 completion inside Full BALLADEER Battery -> merge Robots + Slackline into one ML profile
+  const estimateSamplingHz = (points: GazePoint[]): number => {
+    const valid = points.filter(p => p.valid);
+    if (valid.length < 2) return 30;
+    const spanS = (valid[valid.length - 1].t - valid[0].t) / 1000;
+    if (spanS <= 0.1) return 30;
+    return Number(Math.max(1, Math.min(240, (valid.length - 1) / spanS)).toFixed(1));
+  };
+
+  // Stage 2 completion inside Full BALLADEER Battery -> authoritative Python feature_extraction.py + compatibility gate
   const handleBatterySlacklineComplete = async (slacklineData: StageCaptureData) => {
     const robotsData = robotsStageRef.current;
     if (!robotsData) {
@@ -413,12 +525,79 @@ export default function App() {
 
     transitionSessionState('FINALIZING');
     const merged = mergeBalladeerBatterySession(robotsData, slacklineData);
-    const modelInference = runInference(
-      merged.extractedFeatures,
-      participantInfo.participantAge,
-      'Random Forest (Combined, Age-Adjusted)',
-      'balladeer-battery'
-    );
+    let modelInference: MLPrediction | undefined;
+    let inferenceError: string | undefined;
+    let compatibilityReport: AssessmentCompatibilityReport | undefined;
+    let qualityReport: QualityAdaptationReport | undefined;
+    let authoritativeFeatures: Record<string, number | null> | undefined;
+    let evidenceCategory: EvidenceCategory = isSimulated
+      ? 'incompatible_blocked'
+      : 'unvalidated_live_webcam';
+
+    const isGuestRun = participantInfo.isGuestMode || !authenticatedUser;
+
+    try {
+      const extractResp = await extractFeaturesAndValidateAsync({
+        age: participantInfo.participantAge,
+        gaze_samples: merged.robotsGazePoints.map(p => ({
+          t: p.t,
+          col: p.roiCol,
+          row: p.roiRow,
+          x: p.x,
+          y: p.y,
+          valid: p.valid,
+        })),
+        robots_blocks: merged.behavioralMetrics.robotsBlocks,
+        robots_max_bots: merged.behavioralMetrics.robotsMaxBots,
+        slackline_events: merged.behavioralMetrics.slacklineEvents,
+        timestamp_unit: 'milliseconds',
+        sampling_hz: estimateSamplingHz(merged.robotsGazePoints),
+        acquisition_source: isSimulated ? 'cursor_demo' : 'live_webcam',
+        task_protocol: 'balladeer-battery',
+        nominal_duration_s: robotsData.nominalDurationSeconds ?? 279,
+        abbreviated_demo: merged.abbreviatedDemo,
+        target_model: 'rf_combined',
+        companion_model: 'xgb_behaviour',
+        run_inference: true,
+        top_k: 10,
+        guest_mode: isGuestRun,
+      });
+
+      compatibilityReport = extractResp.compatibility;
+      qualityReport = extractResp.quality;
+      authoritativeFeatures = extractResp.extracted_features;
+      evidenceCategory = extractResp.compatibility.evidence_category;
+
+      if (extractResp.compatibility.compatible && extractResp.inference) {
+        modelInference = buildPredictionFromServiceResponse(
+          extractResp.inference,
+          extractResp.companion_inference,
+          'balladeer-battery'
+        );
+      } else {
+        inferenceError =
+          extractResp.compatibility.blocking_reasons.length > 0
+            ? `Unsupported prediction blocked (${extractResp.compatibility.compatibility_tier}): ${extractResp.compatibility.blocking_reasons.join(' | ')}`
+            : 'Recording did not meet BALLADEER model compatibility requirements. No prediction was generated.';
+        if (!isGuestRun) {
+          logAudit(
+            'ML_INFERENCE_BLOCKED_INCOMPATIBLE',
+            `Blocked 2-game battery prediction: ${inferenceError}`
+          );
+        }
+      }
+    } catch (err: any) {
+      evidenceCategory = 'incompatible_blocked';
+      inferenceError =
+        err?.message ||
+        'Python ML feature extraction & inference service is unavailable. No simulated prediction was substituted.';
+      if (!isGuestRun) {
+        logAudit(
+          'ML_INFERENCE_UNAVAILABLE',
+          `2-game battery completed without ML prediction: ${inferenceError}`
+        );
+      }
+    }
 
     transitionSessionState('COMPLETED');
     const newSession: AssessmentSession = {
@@ -429,6 +608,10 @@ export default function App() {
       clinicalGroup: participantInfo.clinicalGroup,
       status: 'COMPLETED',
       taskProtocol: 'balladeer-battery',
+      evidenceCategory,
+      compatibilityReport,
+      qualityReport,
+      authoritativeFeatures,
       videoId: 'balladeer-battery',
       videoTitle: 'Complete 2-Game Assessment (Robots + Slackline)',
       createdAt: new Date().toISOString(),
@@ -444,6 +627,7 @@ export default function App() {
       extractedFeatures: merged.extractedFeatures,
       behavioralMetrics: merged.behavioralMetrics,
       modelInference,
+      inferenceError,
       interruptions: merged.interruptions,
       notes: participantInfo.notes || undefined,
       createdByRole: userRole,
@@ -469,7 +653,7 @@ export default function App() {
     setAssessmentStep('SETUP');
   };
 
-  // Finalize single-task session & run BALLADEER-aligned dual RF + XGBoost inference
+  // Finalize single-task session via authoritative Python feature_extraction.py + compatibility gate
   const handleFinishStimulusSession = async (data: {
     gazePoints: GazePoint[];
     interruptions: InterruptionEvent[];
@@ -477,6 +661,8 @@ export default function App() {
     validGazeSeconds: number;
     sqi: SignalQualityIndex;
     behavioralMetrics?: BehavioralTaskMetrics;
+    abbreviatedDemo?: boolean;
+    nominalDurationSeconds?: number;
   }) => {
     if (finishingRef.current) return;
     finishingRef.current = true;
@@ -489,12 +675,84 @@ export default function App() {
       participantInfo.taskProtocol
     );
 
-    const modelInference = runInference(
-      extractedFeatures,
-      participantInfo.participantAge,
-      'Random Forest (Combined, Age-Adjusted)',
-      participantInfo.taskProtocol
-    );
+    let modelInference: MLPrediction | undefined;
+    let inferenceError: string | undefined;
+    let compatibilityReport: AssessmentCompatibilityReport | undefined;
+    let qualityReport: QualityAdaptationReport | undefined;
+    let authoritativeFeatures: Record<string, number | null> | undefined;
+    let evidenceCategory: EvidenceCategory = isSimulated
+      ? 'incompatible_blocked'
+      : 'unvalidated_live_webcam';
+
+    const targetModel: MLModelKey =
+      participantInfo.taskProtocol === 'video-testbed' ? 'rf_gaze' : 'rf_combined';
+    const companionModel: MLModelKey | null =
+      participantInfo.taskProtocol === 'video-testbed' ? null : 'xgb_behaviour';
+
+    const isGuestRun = participantInfo.isGuestMode || !authenticatedUser;
+
+    try {
+      const extractResp = await extractFeaturesAndValidateAsync({
+        age: participantInfo.participantAge,
+        gaze_samples: data.gazePoints.map(p => ({
+          t: p.t,
+          col: p.roiCol,
+          row: p.roiRow,
+          x: p.x,
+          y: p.y,
+          valid: p.valid,
+        })),
+        robots_blocks: data.behavioralMetrics?.robotsBlocks,
+        robots_max_bots: data.behavioralMetrics?.robotsMaxBots,
+        slackline_events: data.behavioralMetrics?.slacklineEvents,
+        timestamp_unit: 'milliseconds',
+        sampling_hz: estimateSamplingHz(data.gazePoints),
+        acquisition_source: isSimulated ? 'cursor_demo' : 'live_webcam',
+        task_protocol: participantInfo.taskProtocol,
+        nominal_duration_s: data.nominalDurationSeconds ?? 279,
+        abbreviated_demo: Boolean(data.abbreviatedDemo || data.behavioralMetrics?.abbreviatedDemo),
+        target_model: targetModel,
+        companion_model: companionModel,
+        run_inference: true,
+        top_k: 10,
+        guest_mode: isGuestRun,
+      });
+
+      compatibilityReport = extractResp.compatibility;
+      qualityReport = extractResp.quality;
+      authoritativeFeatures = extractResp.extracted_features;
+      evidenceCategory = extractResp.compatibility.evidence_category;
+
+      if (extractResp.compatibility.compatible && extractResp.inference) {
+        modelInference = buildPredictionFromServiceResponse(
+          extractResp.inference,
+          extractResp.companion_inference,
+          participantInfo.taskProtocol
+        );
+      } else {
+        inferenceError =
+          extractResp.compatibility.blocking_reasons.length > 0
+            ? `Unsupported prediction blocked (${extractResp.compatibility.compatibility_tier}): ${extractResp.compatibility.blocking_reasons.join(' | ')}`
+            : 'Recording did not meet BALLADEER model compatibility requirements. No prediction was generated.';
+        if (!isGuestRun) {
+          logAudit(
+            'ML_INFERENCE_BLOCKED_INCOMPATIBLE',
+            `Blocked ${participantInfo.taskProtocol} prediction: ${inferenceError}`
+          );
+        }
+      }
+    } catch (err: any) {
+      evidenceCategory = 'incompatible_blocked';
+      inferenceError =
+        err?.message ||
+        'Python ML feature extraction & inference service is unavailable. No simulated prediction was substituted.';
+      if (!isGuestRun) {
+        logAudit(
+          'ML_INFERENCE_UNAVAILABLE',
+          `Session (${participantInfo.taskProtocol}) completed without ML prediction: ${inferenceError}`
+        );
+      }
+    }
 
     transitionSessionState('COMPLETED');
     const newSession: AssessmentSession = {
@@ -505,6 +763,10 @@ export default function App() {
       clinicalGroup: participantInfo.clinicalGroup,
       status: 'COMPLETED',
       taskProtocol: participantInfo.taskProtocol,
+      evidenceCategory,
+      compatibilityReport,
+      qualityReport,
+      authoritativeFeatures,
       videoId: participantInfo.videoId,
       videoTitle: participantInfo.videoTitle,
       createdAt: new Date().toISOString(),
@@ -520,6 +782,7 @@ export default function App() {
       extractedFeatures,
       behavioralMetrics: data.behavioralMetrics,
       modelInference,
+      inferenceError,
       interruptions: data.interruptions,
       notes: participantInfo.notes || undefined,
       createdByRole: userRole,
@@ -557,10 +820,9 @@ export default function App() {
       setMediaStream(null);
     }
     transitionSessionState('ABORTED');
-    logAudit(
-      'SESSION_ABORTED',
-      `Session cancelled for ${participantInfo.isGuestMode ? 'Guest' : participantInfo.participantId}`
-    );
+    if (!participantInfo.isGuestMode && authenticatedUser) {
+      logAudit('SESSION_ABORTED', `Session cancelled for ${participantInfo.participantId}`);
+    }
     setAssessmentStep('SETUP');
   };
 
@@ -577,8 +839,12 @@ export default function App() {
   };
 
   const handleSelectTab = (tab: AppTab) => {
+    if (!authenticatedUser && tab !== 'participant') {
+      setShowSplash(true);
+      return;
+    }
     if (userRole === 'participant' && tab !== 'participant') return;
-    if (userRole !== 'admin' && tab === 'admin') return;
+    if (authenticatedUser?.role !== 'admin' && tab === 'admin') return;
     if (tab !== 'participant' && assessmentStep !== 'SETUP' && wearableEnabled.current) handleAbortSession();
     setActiveTab(tab);
   };
@@ -588,10 +854,14 @@ export default function App() {
       {/* Minimalist Interactive Turtle-Watch Welcome Entry Screen */}
       {showSplash && (
         <WelcomeSplash
+          key={requestedRole ?? 'welcome'}
+          initialRole={requestedRole}
           onEnter={handleEnterFromSplash}
           isDark={isDark}
           onToggleDark={() => setIsDark(prev => !prev)}
-          defaultRequirePin={requirePasscode}
+          authenticatedUser={authenticatedUser}
+          needsBootstrap={needsBootstrap}
+          onLogout={handleLogout}
         />
       )}
 
@@ -619,35 +889,24 @@ export default function App() {
         isDark={isDark}
         setIsDark={setIsDark}
         userRole={userRole}
+        isAuthenticated={Boolean(authenticatedUser)}
+        onLogout={handleLogout}
+        onOpenSignIn={() => setShowSplash(true)}
       />
 
       {/* Main Viewport Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* TAB 0: Dedicated Administrator Console (Admin Role Only) */}
-        {activeTab === 'admin' && userRole === 'admin' && (
+        {/* TAB 0: Dedicated Administrator Console (Server-Verified Admin Role Only) */}
+        {activeTab === 'admin' && authenticatedUser?.role === 'admin' && (
           <AdminConsole
             activeUserName={activeUser.name}
+            currentUserId={authenticatedUser.id}
             sessions={sessions}
             auditLogs={auditLogs}
-            requirePasscode={requirePasscode}
-            onToggleRequirePasscode={enabled => {
-              setRequirePasscode(enabled);
-              logAudit(
-                'POLICY_UPDATED',
-                `Passcode lock on entry ${enabled ? 'ENABLED (PIN 4010)' : 'DISABLED'}`
-              );
-            }}
-            hideParticipantScores={hideParticipantScores}
-            onToggleHideParticipantScores={enabled => {
-              setHideParticipantScores(enabled);
-              logAudit(
-                'POLICY_UPDATED',
-                `Participant clinical score privacy (NFR-04) ${enabled ? 'ENFORCED' : 'RELAXED'}`
-              );
-            }}
-            onRefreshSessions={loadSessions}
+            researchCollectionEnabled={researchCollectionEnabled}
+            onRefreshSessions={() => loadSessions()}
+            onRefreshAuditLogs={() => loadAuditLogs('admin')}
             onSelectSession={session => setSelectedSessionForDetail(session)}
-            onClearAuditLogs={handleClearAuditLogs}
             onLogAction={(action, detail) => logAudit(action, detail)}
             onSwitchRole={handleChangeRole}
           />
@@ -656,6 +915,11 @@ export default function App() {
         {/* TAB 1: Participant Assessment Flow */}
         {activeTab === 'participant' && (
           <div className="space-y-6">
+            {assessmentSaveError && (
+              <p role="alert" className="rounded-xl border border-rose-200 dark:border-rose-900 p-3 text-sm text-rose-700 dark:text-rose-300">
+                {assessmentSaveError}
+              </p>
+            )}
             {assessmentStep === 'SETUP' && (
               <ParticipantSetup
                 onStart={handleStartParticipantIntake}
@@ -663,10 +927,11 @@ export default function App() {
                 isSimulated={isSimulated}
                 onToggleSimulated={setIsSimulated}
                 activeUser={activeUser}
+                researchCollectionEnabled={researchCollectionEnabled}
                 onChangeRole={handleChangeRole}
                 onReplayIntro={() => setShowSplash(true)}
                 onNavigateTab={tab => handleSelectTab(tab)}
-                sessions={sessions}
+                sessions={userRole === 'participant' ? [] : sessions}
                 onInspectSession={session => setSelectedSessionForDetail(session)}
                 sessionLifecycleState={sessionLifecycleState}
                 prefillPatient={prefillPatient}
@@ -823,7 +1088,7 @@ export default function App() {
             }}
             onRecordFollowUp={handleRecordFollowUp}
             onOpenExperimentLab={() => setActiveTab('explainability')}
-            onOpenAdminConsole={() => setActiveTab('admin')}
+            onOpenAdminConsole={() => handleSelectTab('admin')}
             onSwitchRole={handleChangeRole}
             onReplayIntro={() => setShowSplash(true)}
             activeUser={activeUser}
@@ -848,13 +1113,13 @@ export default function App() {
             </div>
             {hardwareSubTab === 'hardware'
               ? <HardwareStudio wearable={wearable} sessionsRefreshKey={hardwareHistoryRevision} />
-              : <RealEyeIntegration onSessionRegistered={() => loadSessions()} />}
+              : <RealEyeIntegration onSessionRegistered={() => loadSessions()} researchCollectionEnabled={researchCollectionEnabled} />}
           </div>
         )}
       </main>
 
       {/* Inspection Drawer */}
-      {selectedSessionForDetail && (
+      {selectedSessionForDetail && userRole !== 'participant' && (
         <SessionDetailDrawer
           session={selectedSessionForDetail}
           onClose={() => setSelectedSessionForDetail(null)}
@@ -866,7 +1131,7 @@ export default function App() {
         <SessionSummaryModal
           session={justCompletedSession.session}
           userRole={userRole}
-          hideParticipantScores={hideParticipantScores}
+          hideParticipantScores
           isGuestSession={justCompletedSession.isGuest}
           onClose={() => setJustCompletedSession(null)}
           wearableSummary={justCompletedSession.wearableSummary}

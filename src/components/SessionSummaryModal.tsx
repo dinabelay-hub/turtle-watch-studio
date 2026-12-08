@@ -121,10 +121,19 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             </div>
             <div>
               <div className="text-xs font-mono text-[#A7F3D0]">
-                {session.videoTitle} · {isBalladeerAligned ? 'BALLADEER Feature-Aligned' : 'Phase 1 Video Acquisition Testbed'}
+                {session.videoTitle} ·{' '}
+                {session.evidenceCategory === 'incompatible_blocked'
+                  ? 'INCOMPATIBLE RECORDING — PREDICTION BLOCKED'
+                  : session.evidenceCategory === 'unvalidated_live_webcam'
+                    ? 'UNVALIDATED LIVE WEBCAM (EXPLORATORY)'
+                    : session.evidenceCategory === 'deployed_model_prediction'
+                      ? 'DEPLOYED MODEL PREDICTION (BALLADEER-COMPATIBLE)'
+                      : isBalladeerAligned
+                        ? 'BALLADEER Feature-Aligned'
+                        : 'Phase 1 Video Acquisition Testbed'}
               </div>
               <h2 className="text-lg font-bold text-white mt-0.5">
-                Turtle-Watch Studio Quality Report & Dual-Model Evaluation
+                Turtle-Watch Studio Quality Report &amp; Compatibility Audit
               </h2>
             </div>
           </div>
@@ -313,6 +322,97 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             </div>
           )}
 
+          {/* Stage 4: Original 60 Hz Research SQI vs Live Webcam Adaptation Disclosure */}
+          {session.qualityReport && (
+            <div className="p-4 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono font-bold text-[#1E3E29] dark:text-[#A7F3D0]">
+                  SIGNAL QUALITY PROVENANCE ·{' '}
+                  {session.qualityReport.mode === 'balladeer_original_60hz'
+                    ? 'ORIGINAL 60 Hz BALLADEER CONFIGURATION'
+                    : 'LIVE WEBCAM ADAPTATION (UNVALIDATED)'}
+                </span>
+                <span className="font-mono text-[11px] text-[#53685B] dark:text-slate-400">
+                  Measured {session.qualityReport.effective_sampling_hz.toFixed(1)} Hz · Gap cutoff{' '}
+                  {session.qualityReport.interruption_threshold_s.toFixed(2)}s
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-[11px]">
+                <div className="p-2.5 rounded-lg bg-white dark:bg-[#101D16] border border-[#DCE5DE] dark:border-[#21382B]">
+                  <div className="text-[#53685B] dark:text-slate-400">
+                    Original Research SQI (60 Hz / 0.10s gap / 279s nominal)
+                  </div>
+                  <div className="font-bold text-[#14241B] dark:text-white mt-0.5 tabular-nums">
+                    SQI {session.qualityReport.original_research_sqi.q_SQI?.toFixed(3) ?? '—'} · valid{' '}
+                    {((session.qualityReport.original_research_sqi.q_valid_ratio ?? 0) * 100).toFixed(1)}% · gaps{' '}
+                    {Math.round(session.qualityReport.original_research_sqi.q_n_gaps ?? 0)}
+                  </div>
+                </div>
+                {session.qualityReport.webcam_adapted_sqi && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-[#101D16] border border-amber-300 dark:border-amber-800/70">
+                    <div className="text-amber-700 dark:text-amber-400">
+                      Webcam-Adapted SQI ({session.qualityReport.effective_sampling_hz.toFixed(1)} Hz /{' '}
+                      {session.qualityReport.interruption_threshold_s.toFixed(2)}s gap)
+                    </div>
+                    <div className="font-bold text-[#14241B] dark:text-white mt-0.5 tabular-nums">
+                      SQI {session.qualityReport.webcam_adapted_sqi.q_SQI?.toFixed(3) ?? '—'} · valid{' '}
+                      {((session.qualityReport.webcam_adapted_sqi.q_valid_ratio ?? 0) * 100).toFixed(1)}% · gaps{' '}
+                      {Math.round(session.qualityReport.webcam_adapted_sqi.q_n_gaps ?? 0)}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <p className="text-[11px] text-[#53685B] dark:text-slate-400 leading-relaxed">
+                {session.qualityReport.adaptation_note}
+              </p>
+            </div>
+          )}
+
+          {/* Explicit Compatibility Warning / Blocked Prediction Card */}
+          {!modelInference && session.compatibilityReport && !session.compatibilityReport.compatible && (
+            <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border-2 border-amber-300 dark:border-amber-800 flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-900 dark:text-amber-200 space-y-2 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-mono font-bold uppercase">
+                    Unsupported Prediction Blocked — Recording Incompatible With Fitted Model
+                  </div>
+                  <span className="font-mono text-[11px] tabular-nums">
+                    Feature coverage: {session.compatibilityReport.present_feature_count}/
+                    {session.compatibilityReport.required_feature_count} (
+                    {Math.round(session.compatibilityReport.feature_coverage_ratio * 100)}%)
+                  </span>
+                </div>
+                <ul className="list-disc pl-4 space-y-1 leading-relaxed">
+                  {session.compatibilityReport.blocking_reasons.map((reason, idx) => (
+                    <li key={idx}>{reason}</li>
+                  ))}
+                </ul>
+                <p className="text-[11px] opacity-90">
+                  Missing features were not approximated or silently zero-filled. Raw gaze telemetry, SQI, and extracted behavioral logs were preserved. To evaluate deployed models on a fully compatible 70-feature profile, open <strong>Research Demonstration Mode</strong> inside the ML &amp; What-If Lab.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Explicit Unavailability Notice when Python ML Service was unreachable */}
+          {!modelInference &&
+            session.inferenceError &&
+            (!session.compatibilityReport || session.compatibilityReport.compatible) && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 flex items-start gap-3">
+                <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                  <div className="font-mono font-bold uppercase">
+                    ML Inference Unavailable — No Simulated Prediction Substituted
+                  </div>
+                  <p className="leading-relaxed">{session.inferenceError}</p>
+                  <p className="text-[11px] opacity-90">
+                    Raw session telemetry, SQI, and extracted features were preserved accurately.
+                  </p>
+                </div>
+              </div>
+            )}
+
           {/* Dual Best-Model Evaluation (Random Forest Combined + XGBoost Behaviour per Dr. Abi) */}
           {modelInference && (
             <div className="space-y-4">
@@ -326,7 +426,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                   </span>
                 </div>
                 <span className="text-xs font-mono text-slate-500">
-                  Threshold 0.41 · Age Residualized (6–18 ref)
+                  Threshold {(modelInference.threshold ?? 0.41).toFixed(2)} · Fitted AgeAdjust Pipeline
                 </span>
               </div>
 
@@ -335,14 +435,19 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                   modelInference.secondaryModel ? 'md:grid-cols-2' : ''
                 } gap-4`}
               >
-                {/* Primary: Random Forest (Combined, Age-Adjusted) */}
+                {/* Primary: Fitted Pipeline Model A */}
                 <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-3">
                   <div>
                     <div className="text-xs font-mono text-cyan-600 dark:text-cyan-400">
-                      Model A · Random Forest (Combined)
+                      Model A · {modelInference.modelUsed}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      BALLADEER CV: Bal. Acc 0.667 · ROC-AUC 0.697 · Most robust under gaze loss
+                    <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                      {modelInference.shapOutputScale
+                        ? `SHAP scale: ${modelInference.shapOutputScale}${modelInference.shapBaseValue !== undefined ? ` · base ${modelInference.shapBaseValue.toFixed(3)}` : ''}`
+                        : 'BALLADEER CV: Bal. Acc 0.667 · ROC-AUC 0.697'}
+                      {(modelInference.missingFeaturesImputedCount ?? 0) > 0
+                        ? ` · ${modelInference.missingFeaturesImputedCount} imputed`
+                        : ''}
                     </div>
                   </div>
 
@@ -359,14 +464,16 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                         : 'Typical / Control'}
                     </span>
                     <span className="text-sm font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
-                      P = {(modelInference.probabilityADHD * 100).toFixed(0)}%
+                      {modelInference.scoreType === 'decision_function'
+                        ? `Score ${(modelInference.score ?? 0).toFixed(3)}`
+                        : `P = ${(modelInference.probabilityADHD * 100).toFixed(1)}%`}
                     </span>
                   </div>
 
                   <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700/60">
                     {modelInference.shapTopContributions.slice(0, 4).map((c, idx) => (
                       <div key={idx} className="flex items-center justify-between text-xs">
-                        <span className="text-slate-700 dark:text-slate-300 truncate pr-2">
+                        <span className="text-slate-700 dark:text-slate-300 truncate pr-2 font-mono">
                           {c.feature}
                         </span>
                         <span
@@ -381,7 +488,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                           ) : (
                             <TrendingDown className="w-3 h-3" />
                           )}
-                          {c.direction === 'ADHD' ? `+${c.impact.toFixed(2)}` : c.impact.toFixed(2)}
+                          {c.impact >= 0 ? `+${c.impact.toFixed(3)}` : c.impact.toFixed(3)}
                         </span>
                       </div>
                     ))}
@@ -395,8 +502,10 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                       <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">
                         Model B · {modelInference.secondaryModel.modelName}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        BALLADEER CV: {modelInference.secondaryModel.benchmarkSummary} · Most stable SHAP
+                      <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {modelInference.secondaryModel.shapOutputScale
+                          ? `SHAP scale: ${modelInference.secondaryModel.shapOutputScale}${modelInference.secondaryModel.shapBaseValue !== undefined ? ` · base ${modelInference.secondaryModel.shapBaseValue.toFixed(3)}` : ''}`
+                          : modelInference.secondaryModel.benchmarkSummary}
                       </div>
                     </div>
 
@@ -413,14 +522,14 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                           : 'Typical / Control'}
                       </span>
                       <span className="text-sm font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
-                        P = {(modelInference.secondaryModel.probabilityADHD * 100).toFixed(0)}%
+                        P = {(modelInference.secondaryModel.probabilityADHD * 100).toFixed(1)}%
                       </span>
                     </div>
 
                     <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700/60">
-                      {modelInference.secondaryModel.shapTopContributions.map((c, idx) => (
+                      {modelInference.secondaryModel.shapTopContributions.slice(0, 4).map((c, idx) => (
                         <div key={idx} className="flex items-center justify-between text-xs">
-                          <span className="text-slate-700 dark:text-slate-300 truncate pr-2">
+                          <span className="text-slate-700 dark:text-slate-300 truncate pr-2 font-mono">
                             {c.feature}
                           </span>
                           <span
@@ -435,7 +544,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
                             ) : (
                               <TrendingDown className="w-3 h-3" />
                             )}
-                            {c.direction === 'ADHD' ? `+${c.impact.toFixed(2)}` : c.impact.toFixed(2)}
+                            {c.impact >= 0 ? `+${c.impact.toFixed(3)}` : c.impact.toFixed(3)}
                           </span>
                         </div>
                       ))}
@@ -457,8 +566,8 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
               </div>
               <div className="text-[11px] opacity-90">
                 {isBalladeerAligned
-                  ? 'Webcam ROI Justification: Features match BALLADEER task definitions using region-of-interest gaze concentration (rows/flag zones) rather than millimeter coordinate precision, making webcam acquisition suitable for prototype demonstration.'
-                  : 'Phase 1 Video Testbed Note: Passive video viewing tests full-screen calibration, SQI, and tracking fragmentation; switch to Attention Robots or Attention Slackline for full BALLADEER Gaze + Behaviour alignment.'}
+                  ? 'Hardware Acquisition Disclosure: Browser webcam eye-tracking (~15–30 Hz MediaPipe/WebGazer) is NOT empirically validated as equivalent to the original 60 Hz Tobii eye-tracking hardware used to train the BALLADEER models. Live webcam predictions are strictly exploratory.'
+                  : 'Phase 1 Video Testbed Note: Passive video viewing tests full-screen calibration, SQI, and tracking fragmentation; switch to the full 2-Game Assessment (Robots + Slackline) or Research Demonstration Mode for complete BALLADEER alignment.'}
               </div>
             </div>
           </div>

@@ -12,3 +12,33 @@ emulator/tests/verification.json
 emulator/tests/assessment-verification.json
 emulator/tests/fault-run.csv
 
+# Local development database & Stage 4 snapshot archives
+.local-pgdata/
+.stage4_snapshot/
+data/sessions.json
+data/*.json
+
+# Python ML service environment & caches
+ml-service/.venv/
+ml-service/**/__pycache__/
+ml-service/.pytest_cache/
+*.pyc
+
+# Private model artifacts, participant-level datasets & research notebooks (NEVER commit to public repo)
+ml-service/artifacts/
+ml-service/reference_data/
+ml-service/private_notebooks/
+ml-service/private_research/
+ml-service/private-bundles/
+turtle-watch-private-artifacts*.tar.gz
+public/assets/aistudio/
+*.joblib
+*.joblib.b64*
+*.b64.txt
+*.ipynb
+.aistudio/
+.pytest_cache/
+*.sqlite
+*.sqlite3
+*.db
+.local-certs/

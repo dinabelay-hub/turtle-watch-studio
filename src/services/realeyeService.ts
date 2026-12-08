@@ -3,6 +3,8 @@
  * Communicates with RealEye.io Cloud API (v2.6 & v1) via secure backend proxy
  */
 
+import { apiFetch } from './api';
+
 export interface RealEyeStudySummary {
   id: string;
   name: string;
@@ -21,33 +23,19 @@ export interface RealEyeVerifyResponse {
 }
 
 export class RealEyeService {
+  // Held strictly in JS memory for the active session (never persisted to localStorage)
   private static cachedToken: string = '';
 
   public static setStoredToken(token: string) {
     this.cachedToken = token.trim();
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('realeye_api_token', this.cachedToken);
-      } catch (e) {
-        console.warn(e);
-      }
-    }
   }
 
   public static getStoredToken(): string {
-    if (this.cachedToken) return this.cachedToken;
-    if (typeof window !== 'undefined') {
-      try {
-        this.cachedToken = localStorage.getItem('realeye_api_token') || '';
-      } catch (e) {
-        console.warn(e);
-      }
-    }
     return this.cachedToken;
   }
 
   /**
-   * Verifies the RealEye API Token against realeye.io Cloud API
+   * Verifies the RealEye API Token against realeye.io Cloud API via authenticated backend proxy
    */
   public static async verifyConnection(token?: string): Promise<RealEyeVerifyResponse> {
     const activeToken = token ? token.trim() : this.getStoredToken();
@@ -60,17 +48,28 @@ export class RealEyeService {
     }
 
     try {
-      const response = await fetch('/api/realeye/verify', {
-        headers: {
-          'Authorization': `Bearer ${activeToken}`,
-        },
+      const response = await apiFetch('/api/realeye/studies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiToken: activeToken }),
       });
 
-      const data = await response.json();
-      if (data.connected) {
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
         this.setStoredToken(activeToken);
+        const studies = Array.isArray(data.studies) ? data.studies : [];
+        return {
+          success: true,
+          connected: true,
+          studiesCount: studies.length,
+          studies,
+        };
       }
-      return data;
+      return {
+        success: false,
+        connected: false,
+        error: data.error || `RealEye API returned HTTP ${response.status}`,
+      };
     } catch (err: any) {
       return {
         success: false,
@@ -86,28 +85,31 @@ export class RealEyeService {
   public static async getStudies(token?: string): Promise<{ success: boolean; studies: RealEyeStudySummary[]; error?: string }> {
     const activeToken = token ? token.trim() : this.getStoredToken();
     try {
-      const response = await fetch('/api/realeye/studies', {
-        headers: {
-          'Authorization': `Bearer ${activeToken}`,
-        },
+      const response = await apiFetch('/api/realeye/studies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiToken: activeToken }),
       });
-      const data = await response.json();
-      return data;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return { success: false, studies: [], error: data.error || `HTTP ${response.status}` };
+      }
+      return { success: true, studies: Array.isArray(data.studies) ? data.studies : [] };
     } catch (err: any) {
       return { success: false, studies: [], error: err.message };
     }
   }
 
   /**
-   * Fetches raw gaze export from RealEye study
+   * Fetches study metadata/results via authenticated backend proxy
    */
   public static async downloadStudyResults(studyId: string, token?: string): Promise<{ success: boolean; csvText?: string; error?: string }> {
     const activeToken = token ? token.trim() : this.getStoredToken();
     try {
-      const response = await fetch(`/api/realeye/studies/${encodeURIComponent(studyId)}/results`, {
-        headers: {
-          'Authorization': `Bearer ${activeToken}`,
-        },
+      const response = await apiFetch('/api/realeye/study-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiToken: activeToken, studyId }),
       });
 
       if (!response.ok) {
@@ -115,8 +117,8 @@ export class RealEyeService {
         return { success: false, error: errJson.error || `HTTP ${response.status}` };
       }
 
-      const csvText = await response.text();
-      return { success: true, csvText };
+      const text = await response.text();
+      return { success: true, csvText: text };
     } catch (err: any) {
       return { success: false, error: err.message };
     }

@@ -3,6 +3,7 @@ import { ActiveUserProfile, AssessmentSession, SessionStatus, TaskProtocol, User
 import { WearableConnections } from './HardwareStudio';
 import { WearableController } from '../services/wearable';
 import { TurtleWatchLogo } from './TurtleWatchLogo';
+import { api } from '../services/api';
 import {
   Eye,
   Camera,
@@ -37,6 +38,7 @@ interface ParticipantSetupProps {
     videoTitle: string;
     isSimulated: boolean;
     isGuestMode: boolean;
+    consentAcknowledged: boolean;
     notes?: string;
     useWearable: boolean;
   }) => void;
@@ -44,6 +46,7 @@ interface ParticipantSetupProps {
   isSimulated: boolean;
   onToggleSimulated: (sim: boolean) => void;
   activeUser: ActiveUserProfile;
+  researchCollectionEnabled: boolean;
   onChangeRole: (role: UserRole) => void;
   onReplayIntro: () => void;
   onNavigateTab: (tab: 'participant' | 'dashboard' | 'explainability' | 'integrations') => void;
@@ -77,6 +80,7 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
   isSimulated,
   onToggleSimulated,
   activeUser,
+  researchCollectionEnabled,
   onChangeRole,
   onReplayIntro,
   onNavigateTab,
@@ -102,13 +106,16 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
   );
   const [notes, setNotes] = useState<string>('');
   const [isGuestMode, setIsGuestMode] = useState<boolean>(
-    Boolean(activeUser.isGuestParticipant)
+    !researchCollectionEnabled || Boolean(activeUser.isGuestParticipant)
   );
+  const [consentAcknowledged, setConsentAcknowledged] = useState(false);
+  const [consentError, setConsentError] = useState('');
+  const [checkingConsent, setCheckingConsent] = useState(false);
 
   useEffect(() => {
-    const nextGuest = Boolean(activeUser.isGuestParticipant);
+    const nextGuest = !researchCollectionEnabled || Boolean(activeUser.isGuestParticipant);
     setIsGuestMode(prev => (prev === nextGuest ? prev : nextGuest));
-  }, [activeUser.isGuestParticipant]);
+  }, [activeUser.isGuestParticipant, researchCollectionEnabled]);
 
   useEffect(() => {
     if (prefillPatient) {
@@ -121,12 +128,13 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
       setParticipantGender(prev =>
         prev === prefillPatient.participantGender ? prev : prefillPatient.participantGender
       );
-      setIsGuestMode(prev => (prev === false ? prev : false));
+      if (researchCollectionEnabled) setIsGuestMode(false);
     }
-  }, [prefillPatient]);
+  }, [prefillPatient, researchCollectionEnabled]);
 
   const userRole = activeUser.role;
   const isParticipantMode = userRole === 'participant';
+  const trackedPatientId = activeUser.participantId;
 
   // Unique returning patients for longitudinal follow-up selection
   const existingPatients = useMemo(() => {
@@ -174,8 +182,11 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
   const [hardwarePrompt, setHardwarePrompt] = useState(false);
   const startIntake = (useWearable: boolean) => {
     setHardwarePrompt(false);
+    const patientId = isGuestMode
+      ? `GUEST-${Math.floor(1000 + Math.random() * 9000)}`
+      : trackedPatientId ?? (participantId.trim() || generateAnonymousPatientId());
     onStart({
-      participantId: isGuestMode ? `GUEST-${Math.floor(1000 + Math.random() * 9000)}` : participantId.trim() || generateAnonymousPatientId(),
+      participantId: patientId,
       participantAge,
       participantGender,
       clinicalGroup: isParticipantMode || isGuestMode ? 'Unknown' : clinicalGroup,
@@ -184,12 +195,29 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
       videoTitle,
       isSimulated,
       isGuestMode,
+      consentAcknowledged: !isGuestMode && consentAcknowledged,
       notes,
       useWearable,
     });
   };
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (checkingConsent) return;
+    const patientId = isGuestMode
+      ? `GUEST-${Math.floor(1000 + Math.random() * 9000)}`
+      : trackedPatientId ?? (participantId.trim() || generateAnonymousPatientId());
+    setConsentError('');
+    if (!isGuestMode) {
+      setCheckingConsent(true);
+      try {
+        await api.checkResearchConsent(patientId, participantAge);
+      } catch (error) {
+        setConsentError(error instanceof Error ? error.message : 'Unable to check research consent.');
+        return;
+      } finally {
+        setCheckingConsent(false);
+      }
+    }
     if (wearable.virtualReady) startIntake(true);
     else setHardwarePrompt(true);
   };
@@ -264,22 +292,39 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
 
             <button
               type="button"
+              disabled={!researchCollectionEnabled || (isParticipantMode && !trackedPatientId)}
               onClick={() => setIsGuestMode(false)}
               className={`p-4 rounded-xl border text-left transition-colors ${
                 !isGuestMode
                   ? 'bg-[#EDF6EB] dark:bg-[#142D1B]/75 border-[#3F7D35] dark:border-[#34D399]'
                   : 'bg-[#F6F8F6] dark:bg-[#0A120E]/60 border-[#DCE5DE] dark:border-[#21382B] text-[#53685B] dark:text-slate-300'
-              }`}
+              } ${!researchCollectionEnabled || (isParticipantMode && !trackedPatientId) ? 'opacity-55 cursor-not-allowed' : ''}`}
             >
               <div className="flex items-center gap-2 text-sm font-bold text-[#14241B] dark:text-white">
                 <FolderCheck className="w-5 h-5 text-[#1E3E29] dark:text-[#2EB872] shrink-0" />
                 <span>Tracked Patient Session (Save Progress)</span>
               </div>
               <p className="text-xs text-[#53685B] dark:text-slate-400 mt-1">
-                Saves anonymously under a Patient ID so Clinicians can monitor progress across visits.
+                {!researchCollectionEnabled
+                  ? 'Research collection is paused pending institutional approval.'
+                  : isParticipantMode && !trackedPatientId
+                  ? 'Sign in or create a Participant account to save an approved assessment.'
+                  : 'Saves anonymously under a Patient ID in PostgreSQL so Clinicians can monitor progress across visits.'}
               </p>
             </button>
           </div>
+
+          {trackedPatientId && isGuestMode && (
+            <p className="text-xs text-[#53685B] dark:text-slate-400">Your Patient ID <span className="font-mono">{trackedPatientId}</span></p>
+          )}
+          {!isGuestMode && (
+            <label className="flex items-start gap-2 text-sm text-[#53685B] dark:text-slate-300">
+              <input type="checkbox" required checked={consentAcknowledged}
+                onChange={event => setConsentAcknowledged(event.target.checked)} />
+              <span>I confirm the study team has completed the approved consent process for this assessment{participantAge < 18 ? ', including verified guardian permission and participant assent where required' : ''}.</span>
+            </label>
+          )}
+          {consentError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{consentError}</p>}
 
           {/* 1. Subject Information */}
           <div className="space-y-5">
@@ -326,7 +371,8 @@ export const ParticipantSetup: React.FC<ParticipantSetupProps> = ({
                   <input
                     type="text"
                     required
-                    value={participantId}
+                    value={trackedPatientId ?? participantId}
+                    readOnly={Boolean(trackedPatientId)}
                     onChange={e => setParticipantId(e.target.value)}
                     placeholder="e.g. TW-2026-4821"
                     className="w-full h-11 px-4 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[#3F7D35]/40"

@@ -2,6 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { ActiveUserProfile, AssessmentSession, UserRole } from '../types';
 import { api } from '../services/api';
 import {
+  buildPredictionFromServiceResponse,
+  fetchDemoRecordings,
+  predictAndExplainModel,
+} from '../services/mlModel';
+import {
   Search,
   Eye,
   Trash2,
@@ -14,6 +19,8 @@ import {
   TrendingUp,
   Plus,
   Calendar,
+  Cpu,
+  Loader2,
 } from 'lucide-react';
 
 interface ResearchDashboardProps {
@@ -50,8 +57,85 @@ export const ResearchDashboard: React.FC<ResearchDashboardProps> = ({
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [filterRating, setFilterRating] = useState<string>('ALL');
   const [selectedPatientId, setSelectedPatientId] = useState<string>('');
+  const [isRunningRefDemo, setIsRunningRefDemo] = useState<boolean>(false);
+  const [refDemoError, setRefDemoError] = useState<string | null>(null);
 
   const userRole = activeUser.role;
+
+  const handleRunAuthorizedReferenceDemo = async () => {
+    setIsRunningRefDemo(true);
+    setRefDemoError(null);
+    try {
+      const demos = await fetchDemoRecordings();
+      const profile =
+        demos.authorized_reference_profiles.find(p => p.age === 12) ||
+        demos.authorized_reference_profiles[0];
+      if (!profile) {
+        throw new Error('No authorized reference profile returned by ML service.');
+      }
+      const record: Record<string, number> = { age: profile.age, ...profile.features };
+      const [rfResp, xgbResp] = await Promise.all([
+        predictAndExplainModel('rf_combined', [record], { topK: 10, includeTransformed: true }),
+        predictAndExplainModel('xgb_behaviour', [record], { topK: 6, includeTransformed: false }),
+      ]);
+      const prediction = buildPredictionFromServiceResponse(rfResp, xgbResp, 'balladeer-battery');
+      const demoSession: AssessmentSession = {
+        id: `DEMO-REF-${profile.age}Y`,
+        participantId: profile.id.toUpperCase(),
+        participantAge: profile.age,
+        participantGender: 'M',
+        clinicalGroup: 'Unknown',
+        status: 'COMPLETED',
+        taskProtocol: 'balladeer-battery',
+        evidenceCategory: 'deployed_model_prediction',
+        videoId: 'authorized-reference-demo',
+        videoTitle: `${profile.title} (Privacy-Safe Cohort Median)`,
+        createdAt: new Date().toISOString(),
+        durationSeconds: 279,
+        validGazeSeconds: 251,
+        totalGazeSamples: 15060,
+        interruptionCount: Math.round((profile.features.int_gaps_per_min ?? 3) * 4.65),
+        longestGapSeconds: Number((profile.features.int_gap_max_s ?? 1.2).toFixed(2)),
+        sqi: {
+          score: 0.92,
+          rLoss: 0.1,
+          cValid: 1.0,
+          sStability: 0.98,
+          rating: 'EXCELLENT',
+          fragmentationRatePerMin: Number((profile.features.int_gaps_per_min ?? 2.5).toFixed(1)),
+          fragmentationRisk: 'LOW',
+        },
+        extractedFeatures: {
+          et_dwell_mean_s: Number((profile.features.et_dwell_mean_s ?? 0.35).toFixed(3)),
+          et_dwell_sd_s: Number((profile.features.et_dwell_sd_s ?? 0.25).toFixed(3)),
+          et_dwell_cv: Number((profile.features.et_dwell_cv ?? 0.7).toFixed(3)),
+          et_dwell_max_s: Number((profile.features.et_dwell_max_s ?? 1.5).toFixed(3)),
+          short_dwell_ratio: Number((profile.features.et_short_dwell_ratio ?? 0.25).toFixed(3)),
+          et_row_sd: Number((profile.features.et_row_sd ?? 2.5).toFixed(3)),
+          spatial_entropy: Number((profile.features.et_spatial_entropy ?? 3.1).toFixed(3)),
+          et_trans_dist_mean: Number((profile.features.et_trans_dist_mean ?? 4.5).toFixed(3)),
+          et_trans_dist_sd: Number((profile.features.et_trans_dist_sd ?? 2.1).toFixed(3)),
+          direction_entropy: Number((profile.features.et_direction_entropy ?? 2.4).toFixed(3)),
+          et_dwell_rate_change: Number((profile.features.et_dwell_rate_change ?? 0).toFixed(3)),
+          et_dwells_per_min_q1: Number((profile.features.et_dwells_per_min_q1 ?? 36).toFixed(1)),
+          interruption_frequency_per_min: Number((profile.features.int_gaps_per_min ?? 2.5).toFixed(2)),
+          mean_interruption_duration_s: Number((profile.features.int_gap_mean_s ?? 0.6).toFixed(2)),
+          total_gap_time_s: Number((profile.features.int_total_gap_s ?? 8).toFixed(1)),
+          longest_gap_s: Number((profile.features.int_gap_max_s ?? 1.2).toFixed(2)),
+        },
+        authoritativeFeatures: profile.features,
+        modelInference: prediction,
+        interruptions: [],
+        notes: profile.description,
+      };
+      onLogAction('AUTHORIZED_REF_DEMO_RUN', `Evaluated ${profile.id} via rf_combined + xgb_behaviour`);
+      onSelectSession(demoSession);
+    } catch (err: any) {
+      setRefDemoError(err?.message || 'Unable to run Authorized Reference Demo while ML service is offline.');
+    } finally {
+      setIsRunningRefDemo(false);
+    }
+  };
 
   // Group sessions by Patient ID for longitudinal progress monitoring
   const patientGroups = useMemo(() => {
@@ -322,12 +406,15 @@ export const ResearchDashboard: React.FC<ResearchDashboardProps> = ({
           {/* Visit-by-Visit Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {activePatientGroup.visits.map((visit, idx) => {
-              const probPct = Math.round((visit.modelInference?.probabilityADHD ?? 0) * 100);
-              const prevVisit = idx > 0 ? activePatientGroup.visits[idx - 1] : null;
-              const prevProbPct = prevVisit
-                ? Math.round((prevVisit.modelInference?.probabilityADHD ?? 0) * 100)
+              const probPct = visit.modelInference
+                ? Math.round(visit.modelInference.probabilityADHD * 100)
                 : null;
-              const deltaProb = prevProbPct !== null ? probPct - prevProbPct : null;
+              const prevVisit = idx > 0 ? activePatientGroup.visits[idx - 1] : null;
+              const prevProbPct = prevVisit?.modelInference
+                ? Math.round(prevVisit.modelInference.probabilityADHD * 100)
+                : null;
+              const deltaProb =
+                probPct !== null && prevProbPct !== null ? probPct - prevProbPct : null;
 
               return (
                 <button
@@ -348,15 +435,17 @@ export const ResearchDashboard: React.FC<ResearchDashboardProps> = ({
 
                   <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
                     <div>
-                      <div className="text-[11px] text-[#53685B] dark:text-slate-400">RF Score</div>
+                      <div className="text-[11px] text-[#53685B] dark:text-slate-400">ML Score</div>
                       <div
                         className={`text-base font-bold mt-0.5 ${
-                          visit.modelInference?.predictedClass === 'ADHD'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-[#3F7D35] dark:text-[#34D399]'
+                          probPct === null
+                            ? 'text-[#53685B] dark:text-slate-400'
+                            : visit.modelInference?.predictedClass === 'ADHD'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-[#3F7D35] dark:text-[#34D399]'
                         }`}
                       >
-                        {probPct}%
+                        {probPct !== null ? `${probPct}%` : 'N/A'}
                       </div>
                     </div>
                     <div>
@@ -530,7 +619,29 @@ export const ResearchDashboard: React.FC<ResearchDashboardProps> = ({
                               : 'Typical'}
                           </div>
                           <div className="text-xs text-[#53685B] dark:text-slate-400">
-                            {Math.round(session.modelInference.confidence * 100)}% confidence
+                            {Math.round(session.modelInference.confidence * 100)}% conf ·{' '}
+                            {session.evidenceCategory === 'unvalidated_live_webcam'
+                              ? 'webcam (unval.)'
+                              : 'deployed model'}
+                          </div>
+                        </div>
+                      ) : session.compatibilityReport && !session.compatibilityReport.compatible ? (
+                        <div>
+                          <div className="text-amber-700 dark:text-amber-400 font-semibold">
+                            Blocked (Incompat.)
+                          </div>
+                          <div className="text-xs text-[#53685B] dark:text-slate-400">
+                            {session.compatibilityReport.present_feature_count}/
+                            {session.compatibilityReport.required_feature_count} features
+                          </div>
+                        </div>
+                      ) : session.inferenceError ? (
+                        <div>
+                          <div className="text-amber-600 dark:text-amber-400 font-semibold">
+                            ML Unavailable
+                          </div>
+                          <div className="text-xs text-[#53685B] dark:text-slate-400">
+                            not fabricated
                           </div>
                         </div>
                       ) : (
@@ -579,6 +690,62 @@ export const ResearchDashboard: React.FC<ResearchDashboardProps> = ({
           </table>
         </div>
       </div>
+      <details className="bg-white dark:bg-[#101D16] rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] px-4 py-3">
+        <summary className="cursor-pointer text-sm font-semibold text-[#1E3E29] dark:text-white">Scientific Evidence Provenance</summary>
+        <div className="mt-3 space-y-3">
+          <button
+            type="button"
+            onClick={handleRunAuthorizedReferenceDemo}
+            disabled={isRunningRefDemo}
+            className="flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#1E3E29] dark:text-[#A7F3D0] bg-white dark:bg-[#0A120E] hover:bg-[#EDF6EB] dark:hover:bg-[#172A20] disabled:opacity-60 rounded-xl transition-colors border border-[#3F7D35]/50 whitespace-nowrap"
+          >
+            {isRunningRefDemo ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[#3F7D35]" />
+            ) : (
+              <Cpu className="w-4 h-4 text-[#3F7D35] dark:text-[#34D399]" />
+            )}
+            <span>Reference Demo Inference</span>
+          </button>
+      {refDemoError && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 font-mono">
+          {refDemoError}
+        </div>
+      )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-[11px]">
+          <div className="p-2.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
+            <div className="font-mono font-bold text-[#1E3E29] dark:text-[#A7F3D0]">1. 5-Fold CV Benchmarks</div>
+            <div className="text-[#53685B] dark:text-slate-400 mt-0.5">
+              Prior BALLADEER n=126 Tobii 60 Hz results (RF 0.697, XGB 0.703)
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
+            <div className="font-mono font-bold text-[#3F7D35] dark:text-[#34D399]">2. Deployed Pipelines</div>
+            <div className="text-[#53685B] dark:text-slate-400 mt-0.5">
+              Live predictions from 8 verified Colab joblib models via FastAPI
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
+            <div className="font-mono font-bold text-[#1E3E29] dark:text-white">3. Degradation Runs</div>
+            <div className="text-[#53685B] dark:text-slate-400 mt-0.5">
+              Newly executed raw-sample removal + TreeExplainer SHAP shifts
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B]">
+            <div className="font-mono font-bold text-slate-700 dark:text-slate-300">4. Simulated Wearable</div>
+            <div className="text-[#53685B] dark:text-slate-400 mt-0.5">
+              ENPR 402 synthetic IMU/PPG telemetry preview in Hardware tab
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60">
+            <div className="font-mono font-bold text-amber-800 dark:text-amber-300">5. Live Webcam Sessions</div>
+            <div className="text-amber-900/80 dark:text-amber-200/80 mt-0.5">
+              Unvalidated vs 60 Hz Tobii; incompatible runs block predictions
+            </div>
+          </div>
+        </div>
+        </div>
+      </details>
     </div>
   );
 };

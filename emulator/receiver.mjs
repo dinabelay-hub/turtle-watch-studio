@@ -69,7 +69,7 @@ export function registerMeasurementEmulator(app,publicDir,{dataDir,getSessions}=
   return rows.join('\r\n');
  }
  function readRecord(id){if(!safeId(id))return null;try{return JSON.parse(fs.readFileSync(file(id),'utf8'));}catch{return null;}}
- function sessionExists(id){return (getSessions?.()||[]).some(s=>s.id===id&&s.status==='COMPLETED'&&typeof s.participantId==='string'&&!/^GUEST-/i.test(s.participantId));}
+ async function sessionExists(id){return (await getSessions?.()||[]).some(s=>s.id===id&&s.status==='COMPLETED'&&typeof s.participantId==='string'&&!/^GUEST-/i.test(s.participantId));}
  async function purge(){
   try{await collect();if(['RECORDING','RECONNECTING'].includes(latest.state))await send('stop');if(latest.state==='CONNECTING')await send('disconnect');await send('clear');await collect();}
   catch(e){purgeNeeded=true;throw e;}
@@ -98,7 +98,8 @@ export function registerMeasurementEmulator(app,publicDir,{dataDir,getSessions}=
   try{const result=await enqueue(async()=>{
    if(active)throw Error('Another assessment is recording.');
    if(typeof req.body.guest!=='boolean')throw Error('Guest mode must be specified.');
-   if(!req.body.guest&&(!safeId(req.body.sessionId)||(getSessions?.()||[]).some(s=>s.id===req.body.sessionId)))throw Error('A new tracked session ID is required.');
+   const sessions=await getSessions?.()||[];
+   if(!req.body.guest&&(!safeId(req.body.sessionId)||sessions.some(s=>s.id===req.body.sessionId)))throw Error('A new tracked session ID is required.');
    await collect();if(['RECORDING','RECONNECTING'].includes(latest.state)){await send('stop');await collect();}
    if(latest.state!=='READY_CONNECTED')throw Error('Connect the virtual wearable first.');
    await send('configure',{settings:{bpm:84,motion:30,battery:3.87,poorContact:false,stallFifo:false,dropLink:false,sensorFault:false,speed:1,automatic:true}});
@@ -133,21 +134,21 @@ export function registerMeasurementEmulator(app,publicDir,{dataDir,getSessions}=
   try{const record=await enqueue(async()=>{
    const {captureId,sessionId}=req.body;
    const r=pending.get(captureId);
-   if(!r||r.sessionId!==sessionId||!safeId(sessionId)||!sessionExists(sessionId))throw Error('A completed tracked session and unsaved tracked capture are required.');
+   if(!r||r.sessionId!==sessionId||!safeId(sessionId)||!await sessionExists(sessionId))throw Error('A completed tracked session and unsaved tracked capture are required.');
    if(readRecord(sessionId))throw Error('A hardware recording already exists for this session.');
    const result={sessionId,summary:{...r.summary,saved:true},packets:r.packets};
    fs.mkdirSync(folder,{recursive:true});const tmp=file(sessionId)+'.tmp';fs.writeFileSync(tmp,JSON.stringify(result),{mode:0o600});fs.renameSync(tmp,file(sessionId));pending.delete(captureId);return result.summary;
   });res.json({summary:record});}catch(e){res.status(409).json({error:e.message});}
  });
- app.get('/api/measurement/records',(_req,res)=>{
-  const rows=(getSessions?.()||[]).filter(s=>typeof s.participantId==='string'&&!/^GUEST-/i.test(s.participantId)).map(s=>({sessionId:s.id,participantId:s.participantId,createdAt:s.createdAt,summary:readRecord(s.id)?.summary||null}));
-  res.json({records:rows});
+ app.get('/api/measurement/records',async(_req,res)=>{
+  try{const sessions=await getSessions?.()||[];const rows=sessions.filter(s=>typeof s.participantId==='string'&&!/^GUEST-/i.test(s.participantId)).map(s=>({sessionId:s.id,participantId:s.participantId,createdAt:s.createdAt,summary:readRecord(s.id)?.summary||null}));res.json({records:rows});}
+  catch{res.status(500).json({error:'Unable to load hardware records.'});}
  });
- app.get('/api/measurement/records/:id',(req,res)=>{
-  const r=sessionExists(req.params.id)?readRecord(req.params.id):null;res.json({summary:r?.summary||null});
+ app.get('/api/measurement/records/:id',async(req,res)=>{
+  const r=await sessionExists(req.params.id)?readRecord(req.params.id):null;res.json({summary:r?.summary||null});
  });
- app.get('/api/measurement/records/:id/export.csv',(req,res)=>{
-  const r=sessionExists(req.params.id)?readRecord(req.params.id):null;
+ app.get('/api/measurement/records/:id/export.csv',async(req,res)=>{
+  const r=await sessionExists(req.params.id)?readRecord(req.params.id):null;
   if(!r)return res.status(404).send('No hardware recording.');
   res.attachment('wearable-'+req.params.id+'.csv').type('text/csv').send(csv(r.packets));
  });

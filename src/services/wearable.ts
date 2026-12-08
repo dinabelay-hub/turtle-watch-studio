@@ -1,3 +1,4 @@
+import { apiFetch } from './api';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface WearableSummary {
@@ -18,7 +19,7 @@ export interface WearableStatus {
 }
 export type SavedWearable = {sessionId:string;participantId:string;createdAt:string;summary:WearableSummary|null};
 export async function wearableRequest<T>(route:string,body?:unknown):Promise<T>{
-  const res=await fetch('/api/measurement/'+route,{...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(12000)});
+  const res=await apiFetch('/api/measurement/'+route,{...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(12000)});
   const data=await res.json();
   if(!res.ok)throw new Error(data.error||'Hardware request failed');
   return data;

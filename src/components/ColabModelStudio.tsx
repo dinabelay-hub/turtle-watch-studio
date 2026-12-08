@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
-import { simulateDegradationTest } from '../services/mlModel';
+import React, { useEffect, useState } from 'react';
+import {
+  fetchMLHealth,
+  fetchMLModels,
+  MLHealthResponse,
+  MLModelInfo,
+} from '../services/mlModel';
 import { AssessmentSession } from '../types';
 import { ExperimentLab } from './ExperimentLab';
+import { RawSampleDegradationLab } from './RawSampleDegradationLab';
 import {
   Brain,
   Sliders,
@@ -24,6 +30,8 @@ import {
   Database,
   ArrowRight,
   FlaskConical,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 
 interface CustomColabModel {
@@ -54,35 +62,39 @@ export const ColabModelStudio: React.FC<ColabModelStudioProps> = ({
   const [activeTab, setActiveTab] = useState<
     'experiment-lab' | 'methodology' | 'models' | 'colab-import' | 'degradation'
   >('experiment-lab');
-  const [lossLevel, setLossLevel] = useState<number>(40);
-  const [lossType, setLossType] = useState<'fragmented' | 'block'>('fragmented');
-  const [isAugmented, setIsAugmented] = useState<boolean>(true);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [importedModel, setImportedModel] = useState<CustomColabModel | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [rawJsonInput, setRawJsonInput] = useState<string>('');
 
-  // Sample features for live simulation
-  const sampleFeatures = {
-    et_dwell_mean_s: 0.42,
-    et_dwell_sd_s: 0.38,
-    et_dwell_cv: 0.90,
-    et_dwell_max_s: 2.2,
-    short_dwell_ratio: 0.32,
-    et_row_sd: 1.25,
-    spatial_entropy: 3.1,
-    et_trans_dist_mean: 145,
-    et_trans_dist_sd: 85,
-    direction_entropy: 2.4,
-    et_dwell_rate_change: -0.22,
-    et_dwells_per_min_q1: 38,
-    interruption_frequency_per_min: 7.5,
-    mean_interruption_duration_s: 1.6,
-    total_gap_time_s: 22,
-    longest_gap_s: 3.2,
-  };
+  // Live Python ML Service Health & Fitted Registry
+  const [mlHealth, setMlHealth] = useState<MLHealthResponse | null>(null);
+  const [mlModels, setMlModels] = useState<MLModelInfo[]>([]);
+  const [mlModelsError, setMlModelsError] = useState<string | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState<number>(0);
 
-  const simResult = simulateDegradationTest(sampleFeatures, 11, lossLevel, lossType);
+  useEffect(() => {
+    let active = true;
+    fetchMLHealth().then(h => {
+      if (active) setMlHealth(h);
+    });
+    fetchMLModels()
+      .then(res => {
+        if (active) {
+          setMlModels(res.models || []);
+          setMlModelsError(null);
+        }
+      })
+      .catch((err: any) => {
+        if (active) {
+          setMlModels([]);
+          setMlModelsError(err?.message || 'Python ML service unreachable.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshNonce]);
 
   const colabPythonSnippet = `# ==============================================================================
 # Google Colab Export Script for ADHD Eye-Tracking Classification
@@ -286,7 +298,7 @@ print("Export successful! Download adhd_colab_model.json and upload to Turtle-Wa
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>Signal Degradation</span>
+            <span>Raw-Sample Degradation</span>
           </button>
         </div>
       </div>
@@ -441,6 +453,15 @@ print("Export successful! Download adhd_colab_model.json and upload to Turtle-Wa
       {/* TAB 2: MODEL BENCHMARKS & SHAP (Dual Best Models per Supervisor Guidance) */}
       {activeTab === 'models' && (
         <div className="space-y-6">
+          <div className="p-4 rounded-xl bg-[#EDF6EB] dark:bg-[#13261A] border border-[#C8DEC5] dark:border-[#21382B] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-mono font-bold text-[#1E3E29] dark:text-[#A7F3D0]">
+              EVIDENCE CATEGORY 1 · PREVIOUSLY EVALUATED 5-FOLD CROSS-VALIDATION RESULTS (BALLADEER n = 126, 60 Hz TOBII)
+            </span>
+            <span className="text-[#53685B] dark:text-slate-300">
+              Historical research benchmark metrics — distinct from live single-session predictions below.
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Best Model A: Random Forest (Combined, Age-Adjusted) */}
             <div className="bg-white dark:bg-[#101D16] p-6 rounded-2xl border-2 border-[#3F7D35] dark:border-[#34D399] space-y-4">
@@ -584,6 +605,92 @@ print("Export successful! Download adhd_colab_model.json and upload to Turtle-Wa
               </div>
             </div>
           </div>
+
+          {/* Live Fitted Colab Deployment Registry (8 joblib pipelines via FastAPI) */}
+          <div className="bg-white dark:bg-[#101D16] p-6 rounded-2xl border border-[#DCE5DE] dark:border-[#21382B] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE5DE] dark:border-[#21382B] pb-3">
+              <div>
+                <div className="text-xs font-mono font-semibold text-[#3F7D35] dark:text-[#34D399]">
+                  EVIDENCE CATEGORY 2 · CURRENT DEPLOYED FITTED PIPELINES (FASTAPI REGISTRY)
+                </div>
+                <h3 className="text-base font-bold text-[#14241B] dark:text-white mt-0.5">
+                  Loaded Colab Deployment Artifacts ({mlModels.filter(m => m.loaded).length}/{mlModels.length || 8} Fitted Pipelines)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRefreshNonce(n => n + 1)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E3E29] dark:text-[#A7F3D0] bg-[#F6F8F6] dark:bg-[#0A120E] hover:bg-[#EDF6EB] border border-[#DCE5DE] dark:border-[#21382B] rounded-lg transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh Status</span>
+              </button>
+            </div>
+
+            {mlModelsError ? (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>
+                  <strong>Python ML Service Offline:</strong> {mlModelsError}
+                </span>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs font-mono">
+                  <thead className="bg-[#F6F8F6] dark:bg-[#0A120E] border-b border-[#DCE5DE] dark:border-[#21382B] text-[#53685B] dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2.5">Model Key</th>
+                      <th className="px-3 py-2.5">Role</th>
+                      <th className="px-3 py-2.5">Feature Set</th>
+                      <th className="px-3 py-2.5">Score Type</th>
+                      <th className="px-3 py-2.5">Threshold</th>
+                      <th className="px-3 py-2.5">SHAP Scale</th>
+                      <th className="px-3 py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE5DE]/70 dark:divide-[#21382B]">
+                    {mlModels.map(m => (
+                      <tr key={m.name} className="hover:bg-[#F6F8F6]/70 dark:hover:bg-[#172A20]/50">
+                        <td className="px-3 py-2.5 font-bold text-[#14241B] dark:text-white">{m.name}</td>
+                        <td className="px-3 py-2.5 uppercase text-[11px]">
+                          <span
+                            className={
+                              m.role === 'primary'
+                                ? 'text-[#3F7D35] dark:text-[#34D399] font-bold'
+                                : 'text-[#53685B] dark:text-slate-400'
+                            }
+                          >
+                            {m.role}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-[#14241B] dark:text-slate-300">
+                          {m.feature_set} ({m.n_features}f)
+                        </td>
+                        <td className="px-3 py-2.5 text-[#53685B] dark:text-slate-400">{m.score_type}</td>
+                        <td className="px-3 py-2.5 tabular-nums text-[#14241B] dark:text-slate-200">
+                          {m.threshold.toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#53685B] dark:text-slate-400">
+                          {m.shap_supported ? m.shap_output_scale || m.explainer_type : 'N/A (RBF SVM)'}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`font-bold ${
+                              m.loaded
+                                ? 'text-[#3F7D35] dark:text-[#34D399]'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {m.loaded ? 'LOADED' : 'UNAVAILABLE'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -591,13 +698,13 @@ print("Export successful! Download adhd_colab_model.json and upload to Turtle-Wa
       {activeTab === 'colab-import' && (
         <div className="space-y-6">
           <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Integrate Your Google Colab Trained Model
+                  Connected Colab Deployment Package &amp; Custom JSON Inspector
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Train your model in Google Colab using Scikit-Learn or PyTorch/ONNX, export the weights to JSON, and load it directly into this web application.
+                  All eight fitted Colab joblib pipelines (AgeAdjust + SimpleImputer + classifiers) are served live via Express → FastAPI. You can also inspect custom Colab JSON metadata below.
                 </p>
               </div>
               <button
@@ -605,6 +712,32 @@ print("Export successful! Download adhd_colab_model.json and upload to Turtle-Wa
                 className="px-3 py-1.5 text-xs font-semibold text-cyan-600 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-950/50 hover:bg-cyan-100 dark:hover:bg-cyan-900/60 rounded-lg border border-cyan-200 dark:border-cyan-800 transition-colors"
               >
                 Load Sample Colab Model
+              </button>
+            </div>
+
+            {/* Live FastAPI Deployment Package Banner */}
+            <div
+              className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                mlHealth?.ready_for_inference
+                  ? 'bg-[#EDF6EB] dark:bg-[#13261A] border-[#3F7D35]/40 text-[#1E3E29] dark:text-[#A7F3D0]'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-mono">
+                <Cpu className="w-4 h-4 shrink-0" />
+                <span>
+                  {mlHealth?.ready_for_inference
+                    ? `LIVE COLAB PACKAGE CONNECTED · ${mlHealth.loaded_models_count ?? 8}/${mlHealth.expected_models ?? 8} fitted joblib pipelines ready (rf_combined, xgb_behaviour + 6 research models)`
+                    : `PYTHON ML SERVICE UNAVAILABLE · ${mlHealth?.error || 'Start ml-service to serve fitted pipelines'}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRefreshNonce(n => n + 1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/80 dark:bg-[#101D16] border border-current/20 font-semibold"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Check</span>
               </button>
             </div>
 
@@ -737,118 +870,9 @@ print("Export successful! Download adhd_colab_model.json and upload to Turtle-Wa
         </div>
       )}
 
-      {/* TAB 4: CONTROLLED DEGRADATION EXPERIMENT (RQ3 & RQ4) */}
+      {/* TAB 4: GENUINE RAW-SAMPLE DEGRADATION LABORATORY (RQ1 & RQ2) */}
       {activeTab === 'degradation' && (
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Signal Degradation & Robustness Simulator (RQ3 & RQ4)
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Simulate missing gaze samples (0%–90%) and evaluate whether augmented training prevents classification collapse.
-              </p>
-            </div>
-            <button
-              onClick={() => setIsAugmented(!isAugmented)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                isAugmented
-                  ? 'bg-cyan-50 dark:bg-cyan-950/60 border-cyan-300 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              Augmented Training: {isAugmented ? 'ENABLED' : 'DISABLED'}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50 dark:bg-slate-800/40 p-5 rounded-xl border border-slate-100 dark:border-slate-800">
-            <div className="space-y-3">
-              <div className="flex justify-between items-center text-xs">
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  Gaze Samples Removed (% Loss)
-                </span>
-                <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400 text-sm">
-                  {lossLevel}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="90"
-                step="10"
-                value={lossLevel}
-                onChange={e => setLossLevel(Number(e.target.value))}
-                className="w-full accent-cyan-600 cursor-pointer"
-              />
-              <div className="flex justify-between text-[10px] font-mono text-slate-400">
-                <span>0% (Clean)</span>
-                <span>20%</span>
-                <span>40%</span>
-                <span>60%</span>
-                <span>80%</span>
-                <span>90% (Extreme)</span>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <span className="block font-semibold text-xs text-slate-900 dark:text-white">
-                Loss Degradation Pattern
-              </span>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={() => setLossType('fragmented')}
-                  className={`p-3 rounded-lg border text-left text-xs transition-colors ${
-                    lossType === 'fragmented'
-                      ? 'bg-white dark:bg-slate-800 border-cyan-500 dark:border-cyan-400 shadow-xs'
-                      : 'bg-slate-100/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold text-slate-900 dark:text-white">Fragmented Loss</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Random single sample dropouts; splits dwells and inflates SD/CV.
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => setLossType('block')}
-                  className={`p-3 rounded-lg border text-left text-xs transition-colors ${
-                    lossType === 'block'
-                      ? 'bg-white dark:bg-slate-800 border-cyan-500 dark:border-cyan-400 shadow-xs'
-                      : 'bg-slate-100/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold text-slate-900 dark:text-white">Block Loss</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Whole 2-second dropouts; preserves intra-dwell consistency.
-                  </div>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-              <span className="text-xs text-slate-400 font-mono">Calculated SQI Under Loss</span>
-              <div className="text-2xl font-mono font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-                {simResult.sqiScore}
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-              <span className="text-xs text-slate-400 font-mono">Expected Model ROC-AUC</span>
-              <div className="text-2xl font-mono font-bold text-cyan-600 dark:text-cyan-400 mt-1 tabular-nums">
-                {isAugmented ? simResult.expectedRocAuc : (simResult.expectedRocAuc - 0.08).toFixed(2)}
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-              <span className="text-xs text-slate-400 font-mono">Classifier Output Drift</span>
-              <div className="text-2xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1 font-mono">
-                {simResult.prediction.predictedClass}
-              </div>
-            </div>
-          </div>
-        </div>
+        <RawSampleDegradationLab onLogAction={onLogAction} />
       )}
     </div>
   );

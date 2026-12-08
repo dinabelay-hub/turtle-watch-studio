@@ -18,8 +18,8 @@ function shutdown(code=0) {
   for (const child of children) if (child.exitCode === null) child.kill();
   process.exitCode = code;
 }
-function start(label, entry, env) {
-  const child = spawn(process.execPath, [entry], {cwd:root, env, stdio:'inherit'});
+function start(label, entry, env, args = []) {
+  const child = spawn(process.execPath, [...args, entry], {cwd:root, env, stdio:'inherit'});
   children.push(child);
   child.on('error', error => { console.error(label, error.message); shutdown(1); });
   child.on('exit', (code, signal) => {
@@ -36,4 +36,4 @@ console.log('Starting Turtle-Watch Studio and independent virtual hardware...');
 console.log('App: http://localhost:'+port);
 console.log('Direct measurement emulator: http://localhost:'+port+'/hardware-emulator');
 start('Virtual device', 'emulator/device.mjs', env);
-start('Turtle-Watch host', 'server.ts', env);
+start('Turtle-Watch host', 'server.ts', env, ['--import', 'tsx']);

@@ -1,41 +1,65 @@
 import React, { useState } from 'react';
 import { ActiveUserProfile, UserRole } from '../types';
+import { api, AuthenticatedUser } from '../services/api';
 import {
   ArrowRight,
   Stethoscope,
+  UserX,
   UserCheck,
   ShieldCheck,
   RotateCcw,
   Lock,
-  Unlock,
   Moon,
   Sun,
-  UserX,
-  FolderCheck,
+  Loader2,
+  AlertCircle,
+  LogOut,
+  KeyRound,
 } from 'lucide-react';
 
 interface WelcomeSplashProps {
-  onEnter: (profile: ActiveUserProfile) => void;
+  onEnter: (profile: ActiveUserProfile, authenticatedUser?: AuthenticatedUser | null) => void;
   isDark: boolean;
   onToggleDark: () => void;
-  defaultRequirePin?: boolean;
+  authenticatedUser: AuthenticatedUser | null;
+  needsBootstrap: boolean;
+  initialRole?: UserRole;
+  onLogout: () => Promise<void>;
 }
-
-const DEMO_PASSCODE = '4010';
 
 export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
   onEnter,
   isDark,
   onToggleDark,
-  defaultRequirePin = false,
+  authenticatedUser,
+  needsBootstrap,
+  initialRole,
+  onLogout,
 }) => {
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
   const [isEntering, setIsEntering] = useState<boolean>(false);
-  const [selectedRole, setSelectedRole] = useState<UserRole>('researcher');
-  const [isGuestParticipant, setIsGuestParticipant] = useState<boolean>(true);
-  const [requirePin, setRequirePin] = useState<boolean>(defaultRequirePin);
-  const [pinInput, setPinInput] = useState<string>('');
-  const [pinError, setPinError] = useState<string>('');
+  const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole ?? authenticatedUser?.role ?? 'researcher');
+  const [participantAction, setParticipantAction] = useState<'signin' | 'register' | 'guest'>('signin');
+  const isGuestEntry = selectedRole === 'participant' && participantAction === 'guest';
+  const isRegistering = selectedRole === 'participant' && participantAction === 'register';
+  const isBootstrapping = selectedRole === 'admin' && needsBootstrap;
+
+  // Auth / First-run setup form state (zero hardcoded credentials)
+  const [email, setEmail] = useState<string>('');
+  const [displayName, setDisplayName] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [passwordConfirmation, setPasswordConfirmation] = useState('');
+  const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
+  const [authError, setAuthError] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  const handleRoleSelect = (role: UserRole) => {
+    setSelectedRole(role);
+    setAuthError('');
+    setPassword('');
+    setPasswordConfirmation('');
+    setPrivacyAcknowledged(false);
+  };
 
   const handleWatchClick = () => {
     if (!isFlipped) {
@@ -43,37 +67,73 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
     }
   };
 
-  const handleRoleSelect = (role: UserRole) => {
-    setSelectedRole(role);
-    setPinError('');
+  const completeEntry = (profile: ActiveUserProfile, authUser: AuthenticatedUser | null) => {
+    setIsEntering(true);
+    window.setTimeout(() => {
+      onEnter(profile, authUser);
+    }, 420);
   };
 
-  const handleLaunch = () => {
-    if (requirePin && selectedRole !== 'participant') {
-      if (pinInput.trim() !== DEMO_PASSCODE) {
-        setPinError(`Enter demo passcode ${DEMO_PASSCODE} for ${selectedRole} access.`);
-        return;
-      }
+  const handleContinueAuthenticated = () => {
+    if (authenticatedUser?.role !== selectedRole) return;
+    completeEntry(
+      {
+        name: authenticatedUser.displayName,
+        email: authenticatedUser.email,
+        role: authenticatedUser.role,
+        isGuestParticipant: false,
+      },
+      authenticatedUser
+    );
+  };
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setIsSubmitting(true);
+
+    try {
+      const result = isRegistering
+        ? await api.registerParticipant({
+            email: email.trim(), password, passwordConfirmation,
+            privacyNoticeAcknowledged: privacyAcknowledged,
+          })
+        : isBootstrapping
+        ? await api.bootstrapAdmin({
+            email: email.trim(),
+            displayName: displayName.trim(),
+            password,
+          })
+        : await api.login(email.trim(), password, selectedRole);
+
+      setPassword('');
+      setPasswordConfirmation('');
+      completeEntry(
+        {
+          name: result.user.displayName,
+          email: result.user.email,
+          role: result.user.role,
+          isGuestParticipant: false,
+        },
+        result.user
+      );
+    } catch (err: any) {
+      setAuthError(err?.message || 'Unable to verify credentials. Please try again.');
+    } finally {
+      setIsSubmitting(false);
     }
-    setPinError('');
-    setIsEntering(true);
+  };
 
-    const profile: ActiveUserProfile =
-      selectedRole === 'participant'
-        ? {
-            name: isGuestParticipant ? 'Guest Participant' : 'Participant',
-            role: 'participant',
-            isGuestParticipant,
-          }
-        : {
-            name: selectedRole === 'admin' ? 'Administrator' : 'Clinician / Researcher',
-            role: selectedRole,
-            isGuestParticipant: false,
-          };
-
-    window.setTimeout(() => {
-      onEnter(profile);
-    }, 460);
+  const handleGuestLaunch = () => {
+    setAuthError('');
+    completeEntry(
+      {
+        name: 'Guest Participant',
+        role: 'participant',
+        isGuestParticipant: true,
+      },
+      null
+    );
   };
 
   const roles: Array<{
@@ -126,7 +186,7 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
             type="button"
             onClick={() => {
               setIsFlipped(false);
-              setPinError('');
+              setAuthError('');
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-[#53685B] dark:text-slate-300 hover:text-[#1E3E29] dark:hover:text-white bg-white/80 dark:bg-[#101D16]/80 border border-[#CFDAD2] dark:border-[#21382B] rounded-xl backdrop-blur-sm transition-colors"
           >
@@ -148,7 +208,7 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
       <div className="relative z-10 w-full max-w-xl flex flex-col items-center justify-center my-auto">
         <div className="tw-perspective w-full flex items-center justify-center">
           <div
-            className={`relative w-full min-h-[590px] sm:min-h-[610px] tw-preserve-3d transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`relative w-full min-h-[600px] sm:min-h-[620px] tw-preserve-3d transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isFlipped ? 'tw-rotate-y-180' : ''
             }`}
           >
@@ -226,12 +286,12 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
               </button>
             </div>
 
-            {/* BACK FACE: Role Access Selector + Participant Guest Mode */}
+            {/* BACK FACE: Server-Side Staff Auth & Non-Persistent Guest Mode */}
             <div className="absolute inset-0 tw-backface-hidden tw-rotate-y-180 flex items-center justify-center">
-              <div className="w-full max-w-lg bg-white/95 dark:bg-[#101D16]/95 backdrop-blur-md rounded-3xl border border-[#CFDAD2] dark:border-[#21382B] shadow-2xl p-6 sm:p-7 space-y-5">
+              <div className="w-full max-w-lg bg-white/95 dark:bg-[#101D16]/95 backdrop-blur-md rounded-3xl border border-[#CFDAD2] dark:border-[#21382B] shadow-2xl p-6 sm:p-7 space-y-5 max-h-[calc(100dvh-9rem)] sm:max-h-[calc(100dvh-7rem)] overflow-y-auto">
                 <div>
                   <div className="text-xs font-mono font-semibold text-[#3F7D35] dark:text-[#34D399]">
-                    ENPR 401 · ROLE-BASED ACCESS (FR-01)
+                    ENPR 401 · SERVER-SIDE ROLE-BASED ACCESS (FR-01)
                   </div>
                   <h2 className="text-2xl font-bold tracking-tight text-[#1E3E29] dark:text-white mt-0.5">
                     Select Your Workspace Mode
@@ -247,6 +307,8 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
                         key={role.id}
                         type="button"
                         onClick={() => handleRoleSelect(role.id)}
+                        aria-pressed={isSelected}
+                        disabled={isSubmitting}
                         className={`w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-colors ${
                           isSelected
                             ? 'bg-[#EDF6EB] dark:bg-[#152E1E] border-[#3F7D35] dark:border-[#34D399] text-[#14241B] dark:text-white'
@@ -289,114 +351,208 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({
                   })}
                 </div>
 
-                {/* Optional Passcode Toggle for Clinician/Researcher & Admin OR Guest Toggle for Participant */}
-                {selectedRole !== 'participant' ? (
-                  <div className="pt-1 space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRequirePin(!requirePin);
-                        setPinError('');
-                        setPinInput('');
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#53685B] dark:text-slate-400 hover:text-[#1E3E29] dark:hover:text-white transition-colors"
-                    >
-                      {requirePin ? (
-                        <Lock className="w-3.5 h-3.5 text-[#3F7D35] dark:text-[#34D399]" />
-                      ) : (
-                        <Unlock className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {requirePin
-                          ? 'Passcode Lock Enabled (Demo PIN: 4010)'
-                          : '1-Click Instant Access (Toggle Passcode Lock)'}
-                      </span>
-                    </button>
-
-                    {requirePin && (
-                      <div className="space-y-1">
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={pinInput}
-                          onChange={e => {
-                            setPinInput(e.target.value);
-                            setPinError('');
-                          }}
-                          placeholder="Enter Passcode (4010)"
-                          className="w-full px-3.5 py-2 text-sm font-mono bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#3F7D35]/40"
-                        />
-                        {pinError && (
-                          <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                            {pinError}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="p-4 rounded-2xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] space-y-2.5">
-                    <div className="text-xs font-semibold text-[#1E3E29] dark:text-slate-200">
-                      Participant Data Preference (NFR-04 Privacy)
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setIsGuestParticipant(true)}
-                        className={`p-3 rounded-xl border text-left transition-colors ${
-                          isGuestParticipant
-                            ? 'bg-white dark:bg-[#152E1E] border-[#3F7D35] dark:border-[#34D399]'
-                            : 'border-[#DCE5DE] dark:border-[#21382B] text-[#53685B] dark:text-slate-400'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-xs font-bold text-[#14241B] dark:text-white">
-                          <UserX className="w-4 h-4 text-[#3F7D35] dark:text-[#34D399]" />
-                          <span>Guest Mode (No Save)</span>
-                        </div>
-                        <p className="text-[11px] text-[#53685B] dark:text-slate-400 mt-1">
-                          Try both games without storing any data in the Registry.
-                        </p>
+                {selectedRole === 'participant' && (
+                  <div role="group" aria-label="Participant access" className="grid grid-cols-3 gap-2">
+                    {([
+                      ['signin', 'Sign In'],
+                      ['register', 'Create Account'],
+                      ['guest', 'Continue as Guest'],
+                    ] as const).map(([action, label]) => (
+                      <button key={action} type="button" aria-pressed={participantAction === action}
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          setParticipantAction(action);
+                          setAuthError('');
+                          setPassword('');
+                          setPasswordConfirmation('');
+                          setPrivacyAcknowledged(false);
+                        }}
+                        className={`p-2.5 rounded-xl border text-xs font-semibold text-left transition-colors ${
+                          participantAction === action
+                            ? 'bg-[#EDF6EB] dark:bg-[#152E1E] border-[#3F7D35] dark:border-[#34D399]'
+                            : 'bg-[#F6F8F6] dark:bg-[#0A120E] border-[#DCE5DE] dark:border-[#21382B]'
+                        }`}>
+                        {label}
                       </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setIsGuestParticipant(false)}
-                        className={`p-3 rounded-xl border text-left transition-colors ${
-                          !isGuestParticipant
-                            ? 'bg-white dark:bg-[#152E1E] border-[#3F7D35] dark:border-[#34D399]'
-                            : 'border-[#DCE5DE] dark:border-[#21382B] text-[#53685B] dark:text-slate-400'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-xs font-bold text-[#14241B] dark:text-white">
-                          <FolderCheck className="w-4 h-4 text-[#1E3E29] dark:text-[#2EB872]" />
-                          <span>Tracked Patient ID</span>
-                        </div>
-                        <p className="text-[11px] text-[#53685B] dark:text-slate-400 mt-1">
-                          Saves anonymously so Clinicians can monitor progress over time.
-                        </p>
-                      </button>
-                    </div>
+                    ))}
                   </div>
                 )}
 
-                {/* Enter Workspace CTA */}
-                <button
-                  type="button"
-                  onClick={handleLaunch}
-                  className="w-full flex items-center justify-center gap-2 py-3.5 px-5 text-base font-bold text-white bg-[#1E3E29] hover:bg-[#152E1E] dark:bg-[#3F7D35] dark:hover:bg-[#5A9E47] rounded-xl transition-colors"
-                >
-                  <span>
-                    {selectedRole === 'participant'
-                      ? isGuestParticipant
-                        ? 'Enter as Guest Participant'
-                        : 'Enter as Tracked Participant'
-                      : selectedRole === 'admin'
-                        ? 'Enter as Administrator'
-                        : 'Enter as Clinician / Researcher'}
-                  </span>
-                  <ArrowRight className="w-5 h-5" />
-                </button>
+                {!isGuestEntry ? (
+                  authenticatedUser ? (
+                    <div className="space-y-4">
+                      <div className="p-4 rounded-2xl bg-[#EDF6EB] dark:bg-[#152E1E] border border-[#3F7D35]/40 space-y-1.5">
+                        <div className="flex items-center gap-2 text-xs font-mono font-bold text-[#3F7D35] dark:text-[#34D399]">
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>ACTIVE SERVER SESSION · {authenticatedUser.role.toUpperCase()}</span>
+                        </div>
+                        <div className="text-base font-bold text-[#14241B] dark:text-white">
+                          {authenticatedUser.displayName}
+                        </div>
+                        <div className="text-xs text-[#53685B] dark:text-slate-300 font-mono">
+                          {authenticatedUser.email}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleContinueAuthenticated}
+                          disabled={authenticatedUser.role !== selectedRole}
+                          className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 text-sm font-bold text-white bg-[#1E3E29] hover:bg-[#152E1E] dark:bg-[#3F7D35] dark:hover:bg-[#5A9E47] rounded-xl transition-colors"
+                        >
+                          <span>{authenticatedUser.role === selectedRole ? 'Continue to Studio' : 'Sign out to switch accounts'}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onLogout()}
+                          className="inline-flex items-center gap-1.5 px-4 py-3.5 text-sm font-semibold text-[#53685B] dark:text-slate-300 hover:text-rose-600 bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl transition-colors"
+                        >
+                          <LogOut className="w-4 h-4" />
+                          <span>Sign Out</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleSignIn} className="space-y-3.5">
+                      {isBootstrapping && (
+                        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-700/50 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                          <div className="font-bold flex items-center gap-1.5">
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>First-Run Administrator Setup</span>
+                          </div>
+                          <p>
+                            No administrator account exists in PostgreSQL yet. Create the initial
+                            administrator account below (locked immediately after completion).
+                          </p>
+                        </div>
+                      )}
+
+                      {isBootstrapping && (
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                            Administrator Display Name
+                          </label>
+                            <input
+                            type="text"
+                            required
+                            minLength={2}
+                            maxLength={80}
+                            value={displayName}
+                            onChange={(e) => setDisplayName(e.target.value)}
+                            placeholder="Dr. Research Supervisor"
+                            className="w-full px-3.5 py-2.5 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#3F7D35]/40"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                          Email
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          autoComplete="username"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="you@example.edu"
+                          className="w-full px-3.5 py-2.5 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#3F7D35]/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200 mb-1">
+                          Password {isBootstrapping ? '(minimum 10 characters)' : ''}
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={isBootstrapping || isRegistering ? 10 : 1}
+                          maxLength={isRegistering ? 128 : undefined}
+                          autoComplete={isBootstrapping || isRegistering ? 'new-password' : 'current-password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Enter account password"
+                          className="w-full px-3.5 py-2.5 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl text-[#14241B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#3F7D35]/40"
+                        />
+                      </div>
+
+                      {isRegistering && (
+                        <div className="space-y-3.5">
+                          <label className="block text-xs font-semibold text-[#1E3E29] dark:text-slate-200">
+                            Confirm password
+                            <input
+                              type="password" required minLength={10} maxLength={128}
+                              autoComplete="new-password" value={passwordConfirmation}
+                              onChange={e => setPasswordConfirmation(e.target.value)}
+                              className="mt-1 w-full px-3.5 py-2.5 text-sm bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] rounded-xl"
+                            />
+                          </label>
+                          <label className="flex items-start gap-2 text-xs text-[#53685B] dark:text-slate-300">
+                            <input type="checkbox" required checked={privacyAcknowledged}
+                              onChange={e => setPrivacyAcknowledged(e.target.checked)} />
+                            <span>I acknowledge that my email is used for sign-in and kept separate from assessment records. Research participation requires separate consent, including verified guardian permission for minors.</span>
+                          </label>
+                        </div>
+                      )}
+
+                      {authError && (
+                        <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>{authError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={isSubmitting}
+                        className="w-full flex items-center justify-center gap-2 py-3.5 px-5 text-base font-bold text-white bg-[#1E3E29] hover:bg-[#152E1E] dark:bg-[#3F7D35] dark:hover:bg-[#5A9E47] disabled:opacity-60 rounded-xl transition-colors"
+                      >
+                        {isSubmitting ? (
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                        ) : (
+                          <Lock className="w-4 h-4" />
+                        )}
+                        <span>
+                          {isRegistering ? 'Create Account' : isBootstrapping
+                            ? 'Create Administrator & Enter'
+                            : 'Enter as ' + roles.find(role => role.id === selectedRole)?.label}
+                        </span>
+                      </button>
+
+                      <p className="text-[11px] text-center text-[#53685B] dark:text-slate-400">
+                        Protected by HTTP-only session cookies, CSRF tokens, scrypt hashing, and
+                        server-side role enforcement.
+                      </p>
+                    </form>
+                  )
+                ) : (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-2xl bg-[#F6F8F6] dark:bg-[#0A120E] border border-[#DCE5DE] dark:border-[#21382B] space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#1E3E29] dark:text-slate-200">
+                        <UserX className="w-4 h-4 text-[#3F7D35] dark:text-[#34D399]" />
+                        <span>Strict Guest Privacy Guarantee (NFR-04)</span>
+                      </div>
+                      <p className="text-xs text-[#53685B] dark:text-slate-400 leading-relaxed">
+                        Guest mode lets you explore 9-point webcam calibration, Attention Robots,
+                        and Attention Slackline without storing any data. Guest sessions are never
+                        written to browser storage, server logs, or the PostgreSQL research
+                        database.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleGuestLaunch}
+                      className="w-full flex items-center justify-center gap-2 py-3.5 px-5 text-base font-bold text-white bg-[#1E3E29] hover:bg-[#152E1E] dark:bg-[#3F7D35] dark:hover:bg-[#5A9E47] rounded-xl transition-colors"
+                    >
+                      <span>Enter as Guest Participant</span>
+                      <ArrowRight className="w-5 h-5" />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

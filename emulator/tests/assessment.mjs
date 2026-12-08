@@ -1,11 +1,13 @@
+import {createTestAuth} from './test-auth.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 const base=process.env.TURTLE_APP_URL||'http://localhost:3000';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
+const auth=await createTestAuth(base);
 const results=[];
 async function req(route,body,code=200,method=body===undefined?'GET':'POST'){
- const r=await fetch(base+route,{method,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});const text=await r.text();
+ const r=await auth.fetch(route,{method,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});const text=await r.text();
  assert.equal(r.status,code,text);return r.headers.get('content-type')?.includes('json')?JSON.parse(text):text;
 }
 const m=(r,b,code=200)=>req('/api/measurement/'+r,b,code);
@@ -33,14 +35,15 @@ try{
   await cmd('start');await delay(400);await cmd('stop');assert((await m('status')).stats.imuSamples>0);await cmd('clear');assert.equal((await m('status')).stats.imuSamples,0);assert.deepEqual((await m('records')).records,initial);return 'no saved entry';
  });
  await test('Intake-format tracked ID commits wearable data; mismatched completion ID is rejected',async()=>{
-  const id='SES-'+randomUUID();ids.push(id);
+  const id='SES-'+randomUUID(),participantId='TW-TEST-'+randomUUID().replaceAll('-','').slice(0,20).toUpperCase();ids.push(id);
+  await req('/api/admin/research-consent',{participantId,consentKind:'guardian',receiptRef:'TEST-'+randomUUID().replaceAll('-','').slice(0,20).toUpperCase()},204);
   const {captureId}=await m('assessment/start',{guest:false,sessionId:id});
   await delay(350);let a=await m('assessment/heartbeat',{captureId});
   await delay(500);let b=await m('assessment/heartbeat',{captureId});assert(b.stats.receivedPackets>a.stats.receivedPackets);
   const f=await m('assessment/finish',{captureId});assert(f.canCommit);assert(f.summary.imuSamples>0);
   await m('assessment/commit',{captureId,sessionId:id},409);
-  // Use test-only dummy record, not an actual participant.
-  await req('/api/sessions',{id,participantId:'TEST-SYNTHETIC',status:'COMPLETED',durationSeconds:1,createdAt:new Date().toISOString()},201);
+  // Use a consented synthetic record, never real participant data.
+  await req('/api/sessions',{id,participantId,participantAge:12,participantGender:'M',clinicalGroup:'Unknown',status:'COMPLETED',taskProtocol:'attention-robots',videoId:'test',videoTitle:'Synthetic hardware test',createdAt:new Date().toISOString(),durationSeconds:1,validGazeSeconds:1,totalGazeSamples:1,interruptionCount:0,longestGapSeconds:0,sqi:{score:0.8,rLoss:0.1,cValid:1,sStability:0.9,rating:'GOOD'},consentAcknowledged:true},201);
   await m('assessment/commit',{captureId,sessionId:`SES-${Date.now().toString(36).toUpperCase()}`},409);
   const saved=await m('assessment/commit',{captureId,sessionId:id});assert(saved.summary.saved);
   const hist=(await m('records')).records;assert(hist.find(r=>r.sessionId===id).summary.saved);assert(hist.filter(r=>r.sessionId!==id).every(r=>r.summary===null||initial.find(i=>i.sessionId===r.sessionId)?.summary));
